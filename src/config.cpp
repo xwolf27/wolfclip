@@ -65,6 +65,9 @@ void Config::validate() {
     output_scale = 100;
   fps = (fps >= 120) ? 120 : 60;
   adapter = clampv(adapter, 0, 8);
+  // "Game audio only" narrows the desktop track to the game; it reads as a
+  // choice of its own, so ticking it on its own must still record the game.
+  if (game_audio_only) desktop_audio = true;
 
   codec = lower(codec);
   if (codec != "av1" && codec != "hevc" && codec != "h264") codec = "av1";

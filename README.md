@@ -194,7 +194,7 @@ no restart needed:
 | `record_only_when_hooked` | `true` | no encoding while the game is not running (FiveM mode only) |
 | `desktop_audio`, `mic_audio` | `true` | |
 | `mixed_audio_track` | `true` | with both on: track 1 = desktop + mic mixed, track 2 = desktop, track 3 = mic |
-| `game_audio_only` | `false` | desktop track carries only the game (Windows per-process loopback of the `window_class` process). Discord, music and browser stay out |
+| `game_audio_only` | `false` | desktop track carries only the game (Windows per-process loopback of the `window_class` process). Discord, music and browser stay out. Turns `desktop_audio` on by itself |
 | `container` | `mp4` | `mp4`, `mkv`, `mov` (AV1 clips use MP4 when `mov` is set) |
 | `mp4_faststart` | `true` | index at the front of MP4/MOV, so Discord and browsers preview before the full download |
 | `notify_on_save` | `true` | notification when a clip is saved |
