@@ -313,6 +313,10 @@ On a Windows 11 25H2 VM (Proxmox, no GPU passthrough, MSVC 17 / VS 2022 Build To
 | Tray icon, colour states, toasts | work (blue dot on fallback, warning toast on errors) |
 | `scripts/smoke-test.ps1` (API, loopback bind, Origin/Host rules, NUI preflight, burst merge, clip streams) | all checks pass |
 | Saved clip | 1 MP4 for a burst of 3 triggers, full buffer length, 2 audio tracks, name carries the reason |
+| MP4 fast start | `ftyp moov free mdat`, moov before mdat, 3 audio tracks (mix, desktop, mic) |
+| MKV container | hot reload to `mkv`, next clip is MKV with 1 video and 3 audio tracks |
+| Double save request | two `hotkey` requests 200 ms apart give 1 clip, the duplicate is logged |
+| Crash recovery | complete file in `.saving` moved to the clip folder; file cut at 60% moved to `damaged\` ("index points past the media data") |
 | Hot reload of resolution, scale and buffer length from config.json | applied within about 1 s |
 | Missing clip folder | created on save |
 | No encoder available | buffer stops, error in `/status` and a toast; recovers on its own when allowed again |
@@ -331,4 +335,7 @@ These need the real PC with the RX 9070 XT and the game:
 4. The CEventNetworkEntityDamage fatal argument index (6) on the current game build.
 5. NUI `fetch` from inside FiveM to `http://127.0.0.1:47800` (the server side of CORS and Private Network Access is verified by the smoke test; FiveM's actual Origin string is not).
 6. Save notifications while the game runs in exclusive fullscreen.
+7. Game-only audio (`game_audio_only`) attaching to the FiveM game process.
+8. The FiveM key binding "WolfClip: save clip" in Settings > Key Bindings > FiveM.
+9. The keyboard fallback hook while another app holds the hotkey, and whether FiveM's anti-cheat is fine with it (it is the same kind of hook Discord push-to-talk uses).
 7. Settings dialog layout at display scaling above 100%.
