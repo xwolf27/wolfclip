@@ -40,7 +40,9 @@ if (-not $asset) { throw "Release $Version has no asset named $assetName" }
 
 $stamp = Join-Path $obsDir "VERSION"
 $have = if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim() } else { "" }
-if ($Force -or $have -ne $Version) {
+# Wipe only when a different version was fetched before. An empty stamp means a
+# first run or one that stopped early: keep the parts that already finished.
+if ($Force -or ($have -and $have -ne $Version)) {
   if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
   if (Test-Path $src) { Remove-Item -Recurse -Force $src }
   Get-ChildItem $libDir -ErrorAction SilentlyContinue | Remove-Item -Force
