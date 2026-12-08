@@ -43,7 +43,12 @@ void draw(void*, uint32_t cx, uint32_t cy) {
   gs_projection_push();
   gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
   gs_set_viewport(x, y, w, h);
+  // Copy, do not blend: an empty canvas is transparent and would otherwise
+  // vanish into the window background instead of showing as black.
+  gs_blend_state_push();
+  gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
   obs_render_main_texture();
+  gs_blend_state_pop();
   gs_projection_pop();
   gs_viewport_pop();
 }
