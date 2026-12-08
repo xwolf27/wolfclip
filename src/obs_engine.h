@@ -63,6 +63,11 @@ public:
   EngineStatus status();
   Config config();
 
+  // True if any recorded audio source (desktop, game or mic) carried real
+  // sound during what the last clip covers: the buffer length, or less if the
+  // buffer (re)started more recently. Used to warn about silent clips.
+  bool clipHadSound();
+
 private:
   bool startBuffer(std::string& err);
   void stopBuffer();
@@ -134,4 +139,7 @@ private:
   std::string saveDir_;               // strMu_: final folder of the save in flight
 
   std::string hookedExe_, lastClip_, lastError_;
+  std::string hookClass_;             // strMu_: window class game_capture matches (for the exe name)
+  std::atomic<long long> lastSoundTicks_{0};  // steady_clock ticks of the last non-silent audio block
+  static void onAudio(void* param, obs_source_t* src, const struct audio_data* audio, bool muted);
 };

@@ -15,7 +15,8 @@ namespace {
 enum Ctl : int {
   C_RES = 200, C_SCALE, C_FPS, C_CODEC, C_RC, C_CQP, C_BITRATE, C_PRESET, C_BUFFER, C_POSTROLL,
   C_DIR, C_BROWSE, C_HK_CLIP, C_HK_TOGGLE, C_MIC, C_DESKTOP, C_TOAST, C_SAVE, C_CANCEL, C_CONFIG,
-  C_CONTAINER, C_FASTSTART, C_GAMEAUDIO, C_MIXED, C_SOUND, C_AUTOSTART, C_ARM, C_HK_SHOT, C_SHOTFMT, C_SOURCE, C_HK_SWITCH
+  C_CONTAINER, C_FASTSTART, C_GAMEAUDIO, C_MIXED, C_SOUND, C_AUTOSTART, C_ARM, C_HK_SHOT, C_SHOTFMT, C_SOURCE, C_HK_SWITCH,
+  C_SOUNDSRC
 };
 
 struct Opt { const wchar_t* label; const char* value; };
@@ -27,7 +28,12 @@ const std::vector<Opt> kRc = {{L"CQP (constant quality)", "CQP"}, {L"VBR", "VBR"
 const std::vector<Opt> kContainer = {{L"MP4 (plays everywhere)", "mp4"}, {L"MKV (safest if the PC crashes)", "mkv"}, {L"MOV", "mov"}};
 const std::vector<Opt> kSource = {{L"FiveM (game capture)", "game"}, {L"Desktop (main monitor)", "desktop"}, {L"Auto: FiveM when running, else desktop", "auto"}};
 const std::vector<Opt> kShotFmt = {{L"PNG (lossless)", "png"}, {L"JPG (smaller)", "jpg"}};
-const std::vector<Opt> kPreset = {{L"Quality", "quality"}, {L"Balanced", "balanced"}, {L"Speed", "speed"}, {L"High quality (AV1 only)", "highQuality"}};
+// Which sound goes in the clip besides the mic. Maps onto desktop_audio and
+// game_audio_only: game = both on, all = desktop only, none = both off.
+const std::vector<Opt> kSoundSrc = {{L"Game only (no Discord, music, browser)", "game"},
+                                    {L"Everything on the PC", "all"},
+                                    {L"None", "none"}};
+const std::vector<Opt> kPreset ={{L"Quality", "quality"}, {L"Balanced", "balanced"}, {L"Speed", "speed"}, {L"High quality (AV1 only)", "highQuality"}};
 
 App* g_app = nullptr;
 HWND g_wnd = nullptr;
@@ -112,6 +118,12 @@ void browseFolder(HWND owner) {
   dlg->Release();
 }
 
+// The mixed track needs both PC sound and the mic, so it is greyed out otherwise.
+void syncAudio(HWND w) {
+  bool sound = comboValue(w, C_SOUNDSRC, kSoundSrc) != "none";
+  EnableWindow(GetDlgItem(w, C_MIXED), sound && IsDlgButtonChecked(w, C_MIC) == BST_CHECKED);
+}
+
 void populate(HWND w, const Config& c) {
   fillCombo(w, C_RES, kRes, c.resolution);
   fillCombo(w, C_SCALE, kScale, std::to_string(c.output_scale));
@@ -130,17 +142,17 @@ void populate(HWND w, const Config& c) {
   fillCombo(w, C_SHOTFMT, kShotFmt, c.screenshot_format);
   fillCombo(w, C_SOURCE, kSource, c.capture_source);
   SendMessageW(GetDlgItem(w, C_HK_SWITCH), HKM_SETHOTKEY, toHotkeyCtl(c.hotkey_switch), 0);
-  CheckDlgButton(w, C_DESKTOP, c.desktop_audio ? BST_CHECKED : BST_UNCHECKED);
+  fillCombo(w, C_SOUNDSRC, kSoundSrc, !c.desktop_audio ? "none" : c.game_audio_only ? "game" : "all");
   CheckDlgButton(w, C_MIC, c.mic_audio ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(w, C_TOAST, c.notify_on_save ? BST_CHECKED : BST_UNCHECKED);
   fillCombo(w, C_CONTAINER, kContainer, c.container);
   auto chk = [w](int id, bool on) { CheckDlgButton(w, id, on ? BST_CHECKED : BST_UNCHECKED); };
   chk(C_FASTSTART, c.mp4_faststart);
-  chk(C_GAMEAUDIO, c.game_audio_only);
   chk(C_MIXED, c.mixed_audio_track);
   chk(C_SOUND, c.sound_on_save);
   chk(C_AUTOSTART, c.start_with_windows);
   chk(C_ARM, c.arm_on_launch);
+  syncAudio(w);
 }
 
 Config collect(HWND w) {
@@ -166,13 +178,14 @@ Config collect(HWND w) {
   c.screenshot_format = comboValue(w, C_SHOTFMT, kShotFmt);
   c.capture_source = comboValue(w, C_SOURCE, kSource);
   c.hotkey_switch = fromHotkeyCtl(w, C_HK_SWITCH);
-  c.desktop_audio = IsDlgButtonChecked(w, C_DESKTOP) == BST_CHECKED;
+  const std::string sound = comboValue(w, C_SOUNDSRC, kSoundSrc);
+  c.desktop_audio = sound != "none";
+  c.game_audio_only = sound == "game";
   c.mic_audio = IsDlgButtonChecked(w, C_MIC) == BST_CHECKED;
   c.notify_on_save = IsDlgButtonChecked(w, C_TOAST) == BST_CHECKED;
   c.container = comboValue(w, C_CONTAINER, kContainer);
   auto on = [w](int id) { return IsDlgButtonChecked(w, id) == BST_CHECKED; };
   c.mp4_faststart = on(C_FASTSTART);
-  c.game_audio_only = on(C_GAMEAUDIO);
   c.mixed_audio_track = on(C_MIXED);
   c.sound_on_save = on(C_SOUND);
   c.start_with_windows = on(C_AUTOSTART);
@@ -217,7 +230,10 @@ void build(HWND w) {
   const DWORD cb = BS_AUTOCHECKBOX | WS_TABSTOP;
   int ry = 12;
   auto head = [&](const wchar_t* t) { add(w, L"STATIC", t, SS_LEFT, RX, ry + 3, RW, 20, -1); ry += 24; };
-  auto check = [&](const wchar_t* t, int id) { add(w, WC_BUTTONW, t, cb, RX + 8, ry, RW - 8, 22, id); ry += 24; };
+  auto check = [&](const wchar_t* t, int id, int indent = 0) {
+    add(w, WC_BUTTONW, t, cb, RX + 8 + indent, ry, RW - 8 - indent, 22, id);
+    ry += 24;
+  };
   head(L"Clip file");
   add(w, WC_COMBOBOXW, L"", combo, RX + 8, ry, RW - 8, 200, C_CONTAINER);
   ry += RH;
@@ -227,13 +243,14 @@ void build(HWND w) {
   ry += RH;
   ry += 8;
   head(L"Audio");
-  check(L"Desktop audio", C_DESKTOP);
-  check(L"Game audio only (no Discord, music, browser)", C_GAMEAUDIO);
-  check(L"Microphone", C_MIC);
-  check(L"Track 1 = desktop + mic mixed (for sharing)", C_MIXED);
+  add(w, L"STATIC", L"Sound", SS_LEFT, RX + 8, ry + 3, 50, 20, -1);
+  add(w, WC_COMBOBOXW, L"", combo, RX + 60, ry, RW - 60, 200, C_SOUNDSRC);
+  ry += RH;
+  check(L"Microphone (your voice)", C_MIC);
+  check(L"Mix desktop + mic into track 1 (what Discord plays)", C_MIXED);
   ry += 8;
   head(L"Notifications and startup");
-  check(L"Notify when a clip is saved", C_TOAST);
+  check(L"Show a popup when a clip is saved", C_TOAST);
   check(L"Play a sound when a clip is saved or fails", C_SOUND);
   check(L"Start WolfClip with Windows", C_AUTOSTART);
   check(L"Start recording when WolfClip starts", C_ARM);
@@ -259,6 +276,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
       switch (LOWORD(wp)) {
         case C_BROWSE: browseFolder(w); return 0;
+        case C_MIC:
+          if (HIWORD(wp) == BN_CLICKED) syncAudio(w);
+          return 0;
+        case C_SOUNDSRC:
+          if (HIWORD(wp) == CBN_SELCHANGE) syncAudio(w);
+          return 0;
         case C_CONFIG:
           ShellExecuteW(nullptr, L"open", L"notepad.exe",
                         widen("\"" + paths::configFile() + "\"").c_str(), nullptr, SW_SHOWNORMAL);

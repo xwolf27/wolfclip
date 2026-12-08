@@ -298,6 +298,10 @@ void ObsEngine::applyCaptureSettings() {
     // window class is grcWindow; the FiveM process name changes per game build,
     // so matching on exe would break.
     std::string win = ":" + cfg_.window_class + ":";
+    {
+      std::lock_guard<std::mutex> lk(strMu_);
+      hookClass_ = cfg_.window_class;
+    }
     obs_data_set_string(s, kGcMode, "window");
     obs_data_set_string(s, kGcWindow, win.c_str());
     obs_data_set_int(s, kGcPriority, kWindowPriorityClass);
@@ -349,8 +353,9 @@ AudioLayout audioLayout(const Config& c) {
 void ObsEngine::applyAudioSources() {
   // Channel numbers mirror OBS (1 = desktop, 3 = mic).
   const AudioLayout l = audioLayout(cfg_);
-  auto drop = [](obs_source_t*& src, uint32_t channel) {
+  auto drop = [this](obs_source_t*& src, uint32_t channel) {
     if (!src) return;
+    obs_source_remove_audio_capture_callback(src, onAudio, this);
     obs_set_output_source(channel, nullptr);
     obs_source_release(src);
     src = nullptr;
@@ -363,6 +368,7 @@ void ObsEngine::applyAudioSources() {
     } else {
       src = obs_source_create(id, name, s, nullptr);
       obs_set_output_source(channel, src);
+      if (src) obs_source_add_audio_capture_callback(src, onAudio, this);
     }
     if (src) obs_source_set_audio_mixers(src, mixers);
   };
@@ -406,6 +412,12 @@ void ObsEngine::shutdown() {
     signal_handler_disconnect(sh, "hooked", onHooked, this);
     signal_handler_disconnect(sh, "unhooked", onUnhooked, this);
   }
+  for (obs_source_t* a : {desktop_, mic_})
+    if (a) obs_source_remove_audio_capture_callback(a, onAudio, this);
+  // Take the captures out of the scene before releasing it, so their last
+  // reference goes here and not from inside the scene's own deferred destroy.
+  if (gameItem_) obs_sceneitem_remove(gameItem_);
+  if (screenItem_) obs_sceneitem_remove(screenItem_);
   if (scene_) obs_scene_release(scene_);
   if (game_) obs_source_release(game_);
   if (screen_) obs_source_release(screen_);
@@ -413,6 +425,11 @@ void ObsEngine::shutdown() {
   if (desktop_) obs_source_release(desktop_);
   if (mic_) obs_source_release(mic_);
   scene_ = nullptr; gameItem_ = nullptr; game_ = desktop_ = mic_ = nullptr;
+  // Sources are destroyed on OBS's destroy thread, and destroying one can queue
+  // more. obs_shutdown waits only once, so leftovers got destroyed a second
+  // time ("Double destroy just occurred"). Wait until the queue is really empty,
+  // as the OBS frontend does (OBSBasic::ClearSceneData).
+  for (int i = 0; i < 50 && obs_wait_for_destroy_queue(); ++i) {}
   obs_shutdown();
   started_ = false;
 }
@@ -775,16 +792,71 @@ void ObsEngine::onOutputStop(void* data, calldata_t* cd) {
 // ---------------------------------------------------------------------------
 // Hook state
 
+namespace {
+// The exe of the first top-level window of a class ("FiveM_b3889_GTAProcess.exe").
+std::string exeOfWindowClass(const std::string& cls) {
+  HWND w = FindWindowW(widen(cls).c_str(), nullptr);
+  DWORD pid = 0;
+  if (!w || !GetWindowThreadProcessId(w, &pid) || !pid) return "";
+  HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!p) return "";
+  wchar_t path[MAX_PATH];
+  DWORD len = MAX_PATH;
+  std::string name;
+  if (QueryFullProcessImageNameW(p, 0, path, &len)) {
+    std::wstring s(path, len);
+    name = narrow(s.substr(s.find_last_of(L"\\/") + 1));
+  }
+  CloseHandle(p);
+  return name;
+}
+}  // namespace
+
 void ObsEngine::onHooked(void* data, calldata_t* cd) {
   auto* self = static_cast<ObsEngine*>(data);
   const char* exe = calldata_string(cd, "executable");
+  std::string name = exe ? exe : "";
+  // In window mode game_capture only knows the exe if the window string named
+  // one; ours matches by class alone (":grcWindow:"), so look it up ourselves.
+  if (name.empty()) {
+    std::string cls;
+    {
+      std::lock_guard<std::mutex> lk(self->strMu_);
+      cls = self->hookClass_;
+    }
+    if (!cls.empty()) name = exeOfWindowClass(cls);
+  }
   {
     std::lock_guard<std::mutex> lk(self->strMu_);
-    self->hookedExe_ = exe ? exe : "";
+    self->hookedExe_ = name;
   }
   self->hooked_ = true;
-  wlog::info("WolfClip: hooked %s", exe ? exe : "?");
+  wlog::info("WolfClip: hooked %s", name.empty() ? "?" : name.c_str());
   if (self->ev_.stateChanged) self->ev_.stateChanged();
+}
+
+// Audio thread, once per block (~10 ms) per source. libobs hands capture
+// callbacks float planar samples. Anything above about -66 dBFS counts as
+// sound; WASAPI loopback of a silent device delivers exact zeros.
+void ObsEngine::onAudio(void* param, obs_source_t*, const struct audio_data* audio, bool muted) {
+  if (muted || !audio || !audio->data[0] || !audio->frames) return;
+  auto* self = static_cast<ObsEngine*>(param);
+  const float* s = reinterpret_cast<const float*>(audio->data[0]);
+  for (uint32_t i = 0; i < audio->frames; ++i) {
+    if (s[i] > 0.0005f || s[i] < -0.0005f) {
+      self->lastSoundTicks_ = clock::now().time_since_epoch().count();
+      return;
+    }
+  }
+}
+
+bool ObsEngine::clipHadSound() {
+  long long last = lastSoundTicks_;
+  if (last == 0) return false;
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  clock::time_point from = clock::now() - std::chrono::seconds(cfg_.buffer_seconds);
+  if (bufferStart_ > from) from = bufferStart_;
+  return clock::time_point(clock::duration(last)) >= from;
 }
 
 void ObsEngine::onUnhooked(void* data, calldata_t*) {

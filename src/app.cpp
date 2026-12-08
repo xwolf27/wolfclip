@@ -779,7 +779,14 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
       lastToastedClip_ = *path;
       if (cfg_.sound_on_save) playCue(true);
-      if (cfg_.notify_on_save) toast("Clip saved", fileName(*path), false, *path);
+      if (!engine_.clipHadSound()) {
+        // Notify even with notify_on_save off: a silent clip is worth knowing about.
+        wlog::warn("WolfClip: no sound was recorded during this clip; it is probably silent");
+        toast("Clip saved without sound", fileName(*path) +
+              "\nNo audio was picked up. Check the audio options in Settings.", true, *path);
+      } else if (cfg_.notify_on_save) {
+        toast("Clip saved", fileName(*path), false, *path);
+      }
       return 0;
     }
     case WM_APP_SHOW_PREVIEW:
