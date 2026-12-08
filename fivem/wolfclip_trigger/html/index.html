@@ -2,14 +2,18 @@
 <html>
 <body>
 <script>
-  // Fire and forget. If WolfClip is not running the request just fails silently.
+  // Invisible page; never takes focus. Sent as text/plain so the browser
+  // treats it as a simple request (no CORS preflight). WolfClip parses the
+  // body as JSON either way and only accepts cfx-nui origins.
   window.addEventListener('message', (e) => {
-    if (!e.data || e.data.type !== 'clip') return;
-    fetch('http://127.0.0.1:47800/clip', {
+    const d = e.data;
+    if (!d || d.type !== 'clip') return;
+    const port = Number(d.port) || 47800;
+    fetch(`http://127.0.0.1:${port}/clip`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: e.data.reason })
-    }).catch(() => {});
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ reason: String(d.reason || 'manual') })
+    }).catch(() => {});  // WolfClip not running: ignore
   });
 </script>
 </body>
