@@ -47,6 +47,14 @@ else()
 endif()
 target_link_libraries(wolfclip PRIVATE ws2_32 comctl32 shell32 ole32 uuid crypt32)
 
+# Test builds for machines without an AMD GPU (VMs): adds CPU encoders at the
+# end of the fallback chain so the save path can be exercised. Never ship this.
+option(WOLFCLIP_TEST_CPU_ENCODER "Allow CPU encoders as a last resort (testing only)" OFF)
+if(WOLFCLIP_TEST_CPU_ENCODER)
+  target_compile_definitions(wolfclip PRIVATE WOLFCLIP_TEST_CPU_ENCODER)
+  message(WARNING "WOLFCLIP_TEST_CPU_ENCODER is ON: this build may encode on the CPU. Testing only.")
+endif()
+
 target_compile_definitions(wolfclip PRIVATE
   UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 

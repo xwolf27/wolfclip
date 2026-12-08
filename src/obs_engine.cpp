@@ -51,15 +51,25 @@ std::string exeDir() {
 }
 
 std::vector<const char*> encoderChain(const std::string& codec) {
-  if (codec == "h264") return {"h264_texture_amf"};
-  if (codec == "hevc") return {"h265_texture_amf", "h264_texture_amf"};
-  return {"av1_texture_amf", "h265_texture_amf", "h264_texture_amf"};
+  std::vector<const char*> chain;
+  if (codec == "h264") chain = {"h264_texture_amf"};
+  else if (codec == "hevc") chain = {"h265_texture_amf", "h264_texture_amf"};
+  else chain = {"av1_texture_amf", "h265_texture_amf", "h264_texture_amf"};
+#ifdef WOLFCLIP_TEST_CPU_ENCODER
+  // Test builds only (machines without an AMD GPU, e.g. a VM). These are CPU
+  // encoders and need a CPU readback, which the release build never allows.
+  chain.push_back("ffmpeg_openh264");
+  chain.push_back("ffmpeg_svt_av1");
+#endif
+  return chain;
 }
 
 const char* codecOf(const std::string& id) {
   if (id.rfind("av1", 0) == 0) return "av1";
   if (id.rfind("h265", 0) == 0) return "hevc";
   if (id.rfind("h264", 0) == 0) return "h264";
+  if (id == "ffmpeg_openh264") return "h264";
+  if (id == "ffmpeg_svt_av1") return "av1";
   return "";
 }
 
