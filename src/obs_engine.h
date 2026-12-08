@@ -1,29 +1,118 @@
 #pragma once
+// libobs wrapper: one scene with a game_capture source, WASAPI desktop + mic,
+// an AMD AMF texture encoder (frames never leave the GPU) and a replay_buffer
+// output that remuxes the buffered packets to MP4 on save.
+#include "config.h"
+
 #include <obs.h>
-#include <string>
-#include <functional>
+
 #include <atomic>
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <string>
+
+struct EngineStatus {
+  bool armed = false;         // user wants recording
+  bool recording = false;     // replay buffer output is active
+  bool hooked = false;
+  std::string encoder;        // e.g. "av1_texture_amf"
+  std::string codec;          // "av1" | "hevc" | "h264"
+  bool encoderFellBack = false;
+  uint32_t baseW = 0, baseH = 0, outW = 0, outH = 0, fps = 0;
+  int bufferSeconds = 0;      // configured length
+  int bufferedSeconds = 0;    // how much is in RAM right now
+  std::string hookedExe;
+  std::string lastClip;
+  std::string lastError;
+};
+
+// Callbacks fire on libobs threads. Keep them short (post to the UI thread).
+struct EngineEvents {
+  std::function<void()> stateChanged;  // hook, start, stop
+  std::function<void(const std::string& encoderId, bool fellBack)> bufferStarted;
+  std::function<void(const std::string& why)> bufferFailed;  // could not start, or stopped by itself
+  std::function<void(const std::string& path)> saved;
+  std::function<void(const std::string& why)> saveFailed;
+};
 
 class ObsEngine {
 public:
-  bool start();          // obs_startup, video/audio, modules, sources, buffer
-  void stop();
-  bool saveReplay();     // flush ring buffer to MP4 (no re-encode)
-  void onSaved(std::function<void(const std::string&)> cb) { savedCb_ = std::move(cb); }
+  bool startup(const Config& cfg, EngineEvents ev, std::string& err);
+  void shutdown();
+
+  // Armed = the user wants the buffer running. tick() starts and stops the
+  // output to match (and waits for the game when record_only_when_hooked).
+  void setArmed(bool on);
+  bool armed() const { return armed_; }
+
+  // Applies a new config. Restarts the buffer or resets video only when needed.
+  // Returns a short note for the UI ("" if nothing the user needs to know).
+  std::string applyConfig(const Config& next);
+
+  // Writes the last N seconds to disk. Non-blocking: the result arrives
+  // through EngineEvents::saved / saveFailed.
+  bool requestSave(const std::string& tag, std::string& err);
+
+  // Call about once a second from the UI thread.
+  void tick();
+
+  EngineStatus status();
+  Config config();
 
 private:
-  bool initCore();
-  bool createSources();
-  bool createEncoders();
-  bool createReplayBuffer();
-  static void savedSignal(void* data, calldata_t* cd);
+  bool startBuffer(std::string& err);
+  void stopBuffer();
+  bool bufferActive() const;
+  bool resetVideo(uint32_t baseW, uint32_t baseH, std::string& err);
+  bool loadModules(std::string& err);
+  void createSources();
+  void applyCaptureSettings();
+  void applyAudioSources();
+  void fitGameToCanvas();
+  bool tryEncoder(const char* id, std::string& err);
+  void releaseOutputAndEncoders();
+  void canvasForConfig(uint32_t& w, uint32_t& h) const;
+  void setError(const std::string& e);
 
-  obs_source_t*  game_ = nullptr;
-  obs_source_t*  desktop_ = nullptr;
-  obs_source_t*  mic_ = nullptr;
+  static void onHooked(void* data, calldata_t* cd);
+  static void onUnhooked(void* data, calldata_t* cd);
+  static void onSaved(void* data, calldata_t* cd);
+  static void onOutputStop(void* data, calldata_t* cd);
+
+  Config cfg_;
+  EngineEvents ev_;
+  mutable std::recursive_mutex mu_;   // guards everything below except atomics and strMu_ fields
+  std::mutex strMu_;                  // guards hookedExe_, lastClip_, lastError_
+
+  obs_scene_t* scene_ = nullptr;
+  obs_sceneitem_t* gameItem_ = nullptr;
+  obs_source_t* game_ = nullptr;
+  obs_source_t* desktop_ = nullptr;
+  obs_source_t* mic_ = nullptr;
   obs_encoder_t* venc_ = nullptr;
-  obs_encoder_t* aenc_ = nullptr;
-  obs_output_t*  replay_ = nullptr;
-  std::function<void(const std::string&)> savedCb_;
-  std::atomic<bool> running_{false};
+  obs_encoder_t* aencDesktop_ = nullptr;
+  obs_encoder_t* aencMic_ = nullptr;
+  obs_output_t* replay_ = nullptr;
+
+  uint32_t baseW_ = 0, baseH_ = 0, outW_ = 0, outH_ = 0;
+  std::string encoderId_;
+  bool fellBack_ = false;
+  bool started_ = false;
+  std::atomic<bool> armed_{true};
+  std::atomic<bool> texFallbackSeen_{false};
+  std::atomic<bool> stopping_{false};
+  std::atomic<bool> hooked_{false};
+  std::atomic<bool> savePending_{false};
+  std::atomic<bool> stoppedUnexpectedly_{false};
+
+  using clock = std::chrono::steady_clock;
+  clock::time_point bufferStart_{};
+  clock::time_point saveRequested_{};
+  clock::time_point unhookedAt_{};
+  clock::time_point retryAfter_{};
+  int sizeMismatchTicks_ = 0;
+  std::string lastStartError_;
+
+  std::string hookedExe_, lastClip_, lastError_;
 };
