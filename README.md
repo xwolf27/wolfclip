@@ -68,12 +68,38 @@ Only those three plugins are loaded, by explicit path. `obs-outputs` is not need
 | Scale   | optional output scale (bicubic)               | GPU shader      |
 | Encode  | `av1_texture_amf` / `h265_texture_amf` / `h264_texture_amf` | AMF encode block |
 | Buffer  | `replay_buffer` output, packets in RAM        | CPU, negligible |
-| Audio   | WASAPI desktop (track 1) + mic (track 2), AAC | CPU, negligible |
-| Save    | `obs-ffmpeg-mux.exe` remuxes packets to MP4   | CPU, about 1 s  |
+| Audio   | WASAPI desktop or game-only + mic, AAC, up to 3 tracks | CPU, negligible |
+| Save    | `obs-ffmpeg-mux.exe` remuxes packets to MP4/MKV/MOV | CPU, about 1 s  |
+| Verify  | box/segment structure check, then move into the clip folder | CPU, milliseconds |
 
 Frames never leave the GPU. AMF has a hidden fallback: if the texture path fails, it quietly
 switches to a CPU-copy encoder and only says so in the log. WolfClip watches the log for that,
 treats it as a failure and moves on to the next codec, so the CPU copy is never used.
+
+### Clips are never half-written
+
+- Each clip is written into a hidden `.saving` folder inside the clip folder. It moves into the
+  clip folder only after a structure check passes: for MP4/MOV the boxes must chain to the exact
+  end of the file and include `ftyp`, `moov` and `mdat`; for MKV the Segment size must match the file.
+- A file that fails goes to `damaged\` with a notification, never into the clip folder.
+- One save runs at a time. Extra requests are queued (up to 4), not dropped.
+- WolfClip names each clip itself and adds ` (2)`, ` (3)` when needed. OBS's replay buffer saves
+  with overwrite on, so two clips in the same second would otherwise replace each other.
+- Stopping the buffer (settings change, exit) waits up to 30 s for a clip that is still being written.
+- After a crash, leftovers in `.saving` are checked at the next start and moved to the clip folder
+  or to `damaged\`.
+- MKV survives a PC crash mid-save better than MP4. MP4 with fast start is the best choice for sharing.
+
+### Hotkeys
+
+- The hotkeys use `RegisterHotKey`. Windows delivers these whatever window is in front, fullscreen
+  games included. OBS instead polls key state every frame, which some games and setups miss.
+- If another app already holds the key, WolfClip says so, retries every 5 s, and meanwhile watches
+  the key with a low-level keyboard hook in its own process (`hotkey_fallback_hook`). Nothing is
+  injected, and the key still reaches other apps.
+- The FiveM resource also adds a game key binding, "WolfClip: save clip", as a third path.
+- A second save request within 1.5 s is ignored, so binding the same key in two places gives one clip.
+- `GET /status` reports `"hotkey": "registered" | "fallback_hook" | "unavailable"`.
 
 ## Anti-cheat
 
@@ -93,7 +119,8 @@ no restart needed:
 |--------|--------|
 | clip folder, post-roll, merge window, hotkeys, port, notifications | applied live |
 | capture mode, window class, audio devices | applied live (`obs_source_update`) |
-| codec, rate control, CQP, bitrate, preset, keyframe interval, audio tracks, buffer length | buffer restarts; buffered footage is dropped |
+| container, fast start, sound, game-only audio | applied live (next clip) |
+| codec, rate control, CQP, bitrate, preset, keyframe interval, audio tracks, mixed track, buffer length | buffer restarts; buffered footage is dropped |
 | resolution, output scale, fps | buffer stops, video resets, buffer restarts |
 | adapter | needs an app restart |
 
@@ -120,10 +147,21 @@ no restart needed:
 | `port` | `47800` | bound to 127.0.0.1 only |
 | `capture_mode` | `window` | `window` matches `window_class` (GTA's `grcWindow`); `any_fullscreen` hooks whatever is fullscreen |
 | `record_only_when_hooked` | `true` | no encoding while the game is not running |
-| `desktop_audio`, `mic_audio` | `true` | track 1 and track 2 |
+| `desktop_audio`, `mic_audio` | `true` | |
+| `mixed_audio_track` | `true` | with both on: track 1 = desktop + mic mixed, track 2 = desktop, track 3 = mic |
+| `game_audio_only` | `false` | desktop track carries only the game (Windows per-process loopback of the `window_class` process). Discord, music and browser stay out |
+| `container` | `mp4` | `mp4`, `mkv`, `mov` (AV1 clips use MP4 when `mov` is set) |
+| `mp4_faststart` | `true` | index at the front of MP4/MOV, so Discord and browsers preview before the full download |
+| `notify_on_save` | `true` | notification when a clip is saved |
+| `sound_on_save` | `true` | two short rising notes on save, one low note on failure |
+| `start_with_windows` | `false` | adds `WolfClip` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| `arm_on_launch` | `true` | start the replay buffer as soon as WolfClip starts |
+| `hotkey_fallback_hook` | `true` | see Hotkeys above |
 
 Clips are named `FiveM 2026-12-08 21-14-03 player_kill.mp4` (the reason is appended for API triggers).
-Most players only play track 1 (desktop). Editors such as DaVinci Resolve or Premiere show both tracks.
+Most players and Discord only play track 1, which is why it carries the mix by default. Editors such as
+DaVinci Resolve or Premiere show every track. With desktop audio on, the save sound can end up in the
+next clip; `game_audio_only` avoids that.
 
 ## HTTP API
 

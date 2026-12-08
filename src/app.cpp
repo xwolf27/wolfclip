@@ -538,7 +538,11 @@ void App::showMenu() {
 
   switch (cmd) {
     case ID_SAVE: manualClip("manual"); break;
-    case ID_TOGGLE: engine_.setArmed(!engine_.armed()); updateTray(); break;
+    case ID_TOGGLE:
+      engine_.setArmed(!engine_.armed());
+      wlog::info("WolfClip: recording %s (tray menu)", engine_.armed() ? "on" : "off");
+      updateTray();
+      break;
     case ID_OPEN_CLIPS: openClipsFolder(false); break;
     case ID_SETTINGS: showSettingsDialog(*this); break;
     case ID_OPEN_CONFIG:
@@ -613,6 +617,8 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kHotkeyClip) manualClip("manual");
       if (wp == kHotkeyToggle) {
         engine_.setArmed(!engine_.armed());
+        wlog::info("WolfClip: recording %s (hotkey %s%s)", engine_.armed() ? "on" : "off",
+                   cfg_.hotkey_toggle.c_str(), lp == 0 ? ", fallback hook" : "");
         toast("WolfClip", engine_.armed() ? "Recording on" : "Recording off");
         updateTray();
       }
