@@ -1,5 +1,6 @@
 #include "obs_engine.h"
 #include "log.h"
+#include "clip_verify.h"
 
 #include <util/platform.h>
 
@@ -12,7 +13,8 @@
 
 // Every setting key and id below was checked against the OBS 33.0.3 source:
 //   plugins/win-capture/game-capture.c       game_capture
-//   plugins/win-wasapi/win-wasapi.cpp        wasapi_output_capture / wasapi_input_capture
+//   plugins/win-wasapi/win-wasapi.cpp        wasapi_output_capture / wasapi_input_capture /
+//                                            wasapi_process_output_capture
 //   plugins/obs-ffmpeg/texture-amf.cpp       av1/h265/h264_texture_amf
 //   plugins/obs-ffmpeg/obs-ffmpeg-mux.c      replay_buffer
 //   plugins/obs-ffmpeg/obs-ffmpeg-audio-encoders.c  ffmpeg_aac
@@ -42,6 +44,9 @@ constexpr int kWindowPriorityClass = 0;  // enum window_priority (util/windows/w
 constexpr int kHookRateNormal = 1;       // enum hook_rate (game-capture.c)
 
 constexpr std::chrono::seconds kSaveTimeout{30};
+constexpr size_t kMaxQueuedSaves = 4;
+constexpr const char* kStagingSub = "/.saving";
+constexpr const char* kDamagedSub = "/damaged";
 constexpr std::chrono::seconds kUnhookGrace{15};
 constexpr std::chrono::seconds kRetryDelay{20};
 
@@ -90,6 +95,7 @@ bool ObsEngine::startup(const Config& cfg, EngineEvents ev, std::string& err) {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   cfg_ = cfg;
   ev_ = std::move(ev);
+  armed_ = cfg.arm_on_launch;
 
   // AMF reroutes a texture encoder to its CPU-copy fallback when the GPU path
   // fails, and only says so in the log. The fallback breaks the "frames stay on
@@ -102,8 +108,11 @@ bool ObsEngine::startup(const Config& cfg, EngineEvents ev, std::string& err) {
     if (msg.find("[ffmpeg muxer: 'wolfclip_replay']") != std::string::npos &&
         (msg.find("Could not write") != std::string::npos ||
          msg.find("Failed to create process pipe") != std::string::npos)) {
-      if (savePending_.exchange(false) && ev_.saveFailed)
-        ev_.saveFailed("Could not write the clip file (disk full or folder not writable). See log.");
+      if (savePending_.exchange(false)) {
+        if (ev_.saveFailed)
+          ev_.saveFailed("Could not write the clip file (disk full or folder not writable). See log.");
+        if (ev_.stateChanged) ev_.stateChanged();  // UI thread calls tick(), which issues the next save
+      }
     }
   });
 
@@ -131,6 +140,7 @@ bool ObsEngine::startup(const Config& cfg, EngineEvents ev, std::string& err) {
   obs_post_load_modules();
 
   createSources();
+  recoverStaging();
   return true;
 }
 
@@ -258,34 +268,79 @@ void ObsEngine::applyCaptureSettings() {
   obs_data_release(s);
 }
 
+namespace {
+// Mixer layout. OBS mixes every source into the mixers set in its bitmask; each
+// AAC encoder reads one mixer, and each encoder becomes one track in the clip.
+struct AudioLayout {
+  uint32_t desktopMixers = 0, micMixers = 0;
+  std::vector<std::pair<size_t, const char*>> tracks;  // mixer index, encoder name
+};
+AudioLayout audioLayout(const Config& c) {
+  AudioLayout l;
+  if (c.desktop_audio && c.mic_audio && c.mixed_audio_track) {
+    l.desktopMixers = (1u << 0) | (1u << 1);
+    l.micMixers = (1u << 0) | (1u << 2);
+    l.tracks = {{0, "wolfclip_aac_mix"}, {1, "wolfclip_aac_desktop"}, {2, "wolfclip_aac_mic"}};
+    return l;
+  }
+  if (c.desktop_audio) {
+    l.desktopMixers = 1u << 0;
+    l.tracks.push_back({0, "wolfclip_aac_desktop"});
+  }
+  if (c.mic_audio) {
+    l.micMixers = 1u << 1;
+    l.tracks.push_back({1, "wolfclip_aac_mic"});
+  }
+  return l;
+}
+} // namespace
+
 void ObsEngine::applyAudioSources() {
-  // Channel numbers mirror OBS (1 = desktop, 3 = mic). Mixer bits pick the
-  // track: desktop -> mixer 0, mic -> mixer 1, so they stay separate.
-  auto ensure = [](obs_source_t*& src, bool enabled, const char* id, const char* name,
-                   const std::string& device, uint32_t channel, uint32_t mixers) {
-    if (!enabled) {
-      if (src) {
-        obs_set_output_source(channel, nullptr);
-        obs_source_release(src);
-        src = nullptr;
-      }
-      return;
-    }
-    obs_data_t* s = obs_data_create();
-    obs_data_set_string(s, "device_id", device.c_str());
+  // Channel numbers mirror OBS (1 = desktop, 3 = mic).
+  const AudioLayout l = audioLayout(cfg_);
+  auto drop = [](obs_source_t*& src, uint32_t channel) {
+    if (!src) return;
+    obs_set_output_source(channel, nullptr);
+    obs_source_release(src);
+    src = nullptr;
+  };
+  auto ensure = [&](obs_source_t*& src, bool enabled, const char* id, const char* name,
+                    obs_data_t* s, uint32_t channel, uint32_t mixers) {
+    if (!enabled) { drop(src, channel); return; }
     if (src) {
       obs_source_update(src, s);
     } else {
       src = obs_source_create(id, name, s, nullptr);
-      obs_source_set_audio_mixers(src, mixers);
       obs_set_output_source(channel, src);
     }
-    obs_data_release(s);
+    if (src) obs_source_set_audio_mixers(src, mixers);
   };
-  ensure(desktop_, cfg_.desktop_audio, "wasapi_output_capture", "wolfclip_desktop",
-         cfg_.desktop_device, 1, 1u << 0);
-  ensure(mic_, cfg_.mic_audio, "wasapi_input_capture", "wolfclip_mic", cfg_.mic_device, 3,
-         1u << 1);
+
+  // Desktop: whole output device, or only the game process. The process
+  // variant uses the Windows process loopback API (no hook, no injection) and
+  // follows the window the same way game_capture does ("title:class:exe" with
+  // class priority), so it re-attaches when the game restarts.
+  // Keys: win-wasapi.cpp OPT_DEVICE_ID, OPT_WINDOW, OPT_PRIORITY.
+  bool wantProcess = cfg_.game_audio_only;
+  if (desktop_ && desktopIsProcess_ != wantProcess) drop(desktop_, 1);
+  obs_data_t* ds = obs_data_create();
+  const char* desktopId = "wasapi_output_capture";
+  if (wantProcess) {
+    desktopId = "wasapi_process_output_capture";
+    std::string win = ":" + cfg_.window_class + ":";
+    obs_data_set_string(ds, "window", win.c_str());
+    obs_data_set_int(ds, "priority", kWindowPriorityClass);
+  } else {
+    obs_data_set_string(ds, "device_id", cfg_.desktop_device.c_str());
+  }
+  ensure(desktop_, cfg_.desktop_audio, desktopId, "wolfclip_desktop", ds, 1, l.desktopMixers);
+  desktopIsProcess_ = wantProcess;
+  obs_data_release(ds);
+
+  obs_data_t* ms = obs_data_create();
+  obs_data_set_string(ms, "device_id", cfg_.mic_device.c_str());
+  ensure(mic_, cfg_.mic_audio, "wasapi_input_capture", "wolfclip_mic", ms, 3, l.micMixers);
+  obs_data_release(ms);
 }
 
 void ObsEngine::shutdown() {
@@ -319,20 +374,18 @@ bool ObsEngine::startBuffer(std::string& err) {
   if (bufferActive()) return true;
   releaseOutputAndEncoders();
 
-  auto aac = [&](const char* name, size_t mixer) {
+  for (const auto& [mixer, name] : audioLayout(cfg_).tracks) {
     obs_data_t* s = obs_data_create();
     obs_data_set_int(s, "bitrate", cfg_.audio_bitrate_kbps);
     obs_encoder_t* e = obs_audio_encoder_create("ffmpeg_aac", name, s, mixer, nullptr);
     obs_data_release(s);
-    if (e) obs_encoder_set_audio(e, obs_get_audio());
-    return e;
-  };
-  if (cfg_.desktop_audio) aencDesktop_ = aac("wolfclip_aac_desktop", 0);
-  if (cfg_.mic_audio) aencMic_ = aac("wolfclip_aac_mic", 1);
-  if ((cfg_.desktop_audio && !aencDesktop_) || (cfg_.mic_audio && !aencMic_)) {
-    err = "AAC encoder (ffmpeg_aac) could not be created";
-    releaseOutputAndEncoders();
-    return false;
+    if (!e) {
+      err = "AAC encoder (ffmpeg_aac) could not be created";
+      releaseOutputAndEncoders();
+      return false;
+    }
+    obs_encoder_set_audio(e, obs_get_audio());
+    aenc_.push_back(e);
   }
 
   auto chain = encoderChain(cfg_.codec);
@@ -407,7 +460,7 @@ bool ObsEngine::tryEncoder(const char* id, std::string& err) {
     std::string dir = cfg_.effectiveClipDir();
     obs_data_set_string(r, "directory", dir.c_str());
     obs_data_set_string(r, "format", cfg_.filename_format.c_str());
-    obs_data_set_string(r, "extension", "mp4");
+    obs_data_set_string(r, "extension", cfg_.container.c_str());  // requestSave refines it
     obs_data_set_bool(r, "allow_spaces", true);
     obs_data_set_int(r, "max_time_sec", cfg_.buffer_seconds);
     obs_data_set_int(r, "max_size_mb", cfg_.buffer_max_mb);
@@ -423,9 +476,7 @@ bool ObsEngine::tryEncoder(const char* id, std::string& err) {
   }
 
   obs_output_set_video_encoder(replay_, venc_);
-  size_t track = 0;
-  if (aencDesktop_) obs_output_set_audio_encoder(replay_, aencDesktop_, track++);
-  if (aencMic_) obs_output_set_audio_encoder(replay_, aencMic_, track++);
+  for (size_t i = 0; i < aenc_.size(); ++i) obs_output_set_audio_encoder(replay_, aenc_[i], i);
 
   texFallbackSeen_ = false;
   stopping_ = false;
@@ -452,6 +503,8 @@ bool ObsEngine::tryEncoder(const char* id, std::string& err) {
 void ObsEngine::stopBuffer() {
   std::lock_guard<std::recursive_mutex> lk(mu_);
   if (!replay_) return;
+  waitForSave();
+  saveQueue_.clear();
   if (obs_output_active(replay_)) {
     stopping_ = true;
     obs_output_force_stop(replay_);
@@ -472,9 +525,9 @@ void ObsEngine::releaseOutputAndEncoders() {
     replay_ = nullptr;
   }
   if (venc_) obs_encoder_release(venc_);
-  if (aencDesktop_) obs_encoder_release(aencDesktop_);
-  if (aencMic_) obs_encoder_release(aencMic_);
-  venc_ = aencDesktop_ = aencMic_ = nullptr;
+  for (obs_encoder_t* e : aenc_) obs_encoder_release(e);
+  aenc_.clear();
+  venc_ = nullptr;
   encoderId_.clear();
 }
 
@@ -507,11 +560,59 @@ bool ObsEngine::requestSave(const std::string& tag, std::string& err) {
     return false;
   }
 
+  if (saveQueue_.size() >= kMaxQueuedSaves) {
+    err = "Too many clips waiting to be written";
+    return false;
+  }
+  saveQueue_.push_back(tag);
+  pumpSaves();
+  return true;
+}
+
+void ObsEngine::pumpSaves() {
+  std::lock_guard<std::recursive_mutex> lk(mu_);
+  if (savePending_ || saveQueue_.empty()) return;
+  if (!bufferActive()) {
+    saveQueue_.clear();
+    return;
+  }
+  std::string tag = saveQueue_.front();
+  saveQueue_.pop_front();
+
+  // obs-ffmpeg-mux reads directory, format, extension and muxer_settings at
+  // save time (generate_filename, add_muxer_params). ffmpeg-mux.exe picks the
+  // container from the extension (av_guess_format) and gets muxer_settings as
+  // "key=value" pairs. The buffered packets are copied, never re-encoded.
+  // MOV has no AV1 mapping we can rely on, so AV1 clips go to MP4 instead.
+  std::string ext = cfg_.container;
+  if (ext == "mov" && std::strcmp(codecOf(encoderId_), "av1") == 0) ext = "mp4";
+  const bool isomedia = ext == "mp4" || ext == "mov";
+  const char* mux = isomedia && cfg_.mp4_faststart ? "movflags=faststart" : "";
+
+  // Name the clip now, from the request time, and make it unique ourselves:
+  // the replay buffer saves with overwrite on, so two clips in the same second
+  // would otherwise replace each other.
+  const std::string dir = cfg_.effectiveClipDir();
+  const std::string staging = dir + kStagingSub;
+  os_mkdirs(staging.c_str());
+  SetFileAttributesW(widen(staging).c_str(), FILE_ATTRIBUTE_HIDDEN);
   std::string fmt = cfg_.filename_format;
   if (!tag.empty()) fmt += " " + tag;
+  char* gen = os_generate_formatted_filename(ext.c_str(), true, fmt.c_str());
+  std::string stem = gen ? gen : "clip";
+  bfree(gen);
+  if (stem.size() > ext.size() + 1) stem.resize(stem.size() - ext.size() - 1);
+  std::string name = stem;
+  for (int i = 2; fileExists(dir + "/" + name + "." + ext) || fileExists(staging + "/" + name + "." + ext); ++i)
+    name = stem + " (" + std::to_string(i) + ")";
+  std::string literal;  // the formatter turns %% back into %
+  for (char c : name) literal += (c == '%') ? std::string("%%") : std::string(1, c);
+
   obs_data_t* r = obs_data_create();
-  obs_data_set_string(r, "directory", dir.c_str());
-  obs_data_set_string(r, "format", fmt.c_str());
+  obs_data_set_string(r, "directory", staging.c_str());
+  obs_data_set_string(r, "format", literal.c_str());
+  obs_data_set_string(r, "extension", ext.c_str());
+  obs_data_set_string(r, "muxer_settings", mux);
   obs_output_update(replay_, r);
   obs_data_release(r);
 
@@ -520,13 +621,75 @@ bool ObsEngine::requestSave(const std::string& tag, std::string& err) {
   bool ok = proc_handler_call(ph, "save", &cd);
   calldata_free(&cd);
   if (!ok) {
-    err = "replay_buffer has no save procedure";
-    return false;
+    if (ev_.saveFailed) ev_.saveFailed("replay_buffer has no save procedure");
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lk2(strMu_);
+    saveDir_ = dir;
   }
   saveRequested_ = clock::now();
   savePending_ = true;
-  wlog::info("WolfClip: save requested (%s)", tag.empty() ? "manual" : tag.c_str());
-  return true;
+  wlog::info("WolfClip: save requested (%s) as %s.%s", tag.empty() ? "manual" : tag.c_str(),
+             name.c_str(), ext.c_str());
+}
+
+void ObsEngine::finishSave(const std::string& staged) {
+  // Runs on the muxer thread. Must not take mu_: stopBuffer holds it while the
+  // output joins this thread.
+  std::string dir;
+  {
+    std::lock_guard<std::mutex> lk(strMu_);
+    dir = saveDir_;
+  }
+  if (dir.empty()) dir = staged.substr(0, staged.rfind(kStagingSub));
+  std::string why;
+  if (!verifyClip(staged, why)) {
+    std::string moved = moveUnique(staged, dir + kDamagedSub);
+    wlog::error("WolfClip: clip failed the integrity check (%s): %s", why.c_str(), staged.c_str());
+    if (ev_.saveFailed)
+      ev_.saveFailed("The clip file was incomplete (" + why + "). It was moved to " +
+                     (moved.empty() ? staged : moved) + ". See log.");
+    return;
+  }
+  std::string final = moveUnique(staged, dir);
+  if (final.empty()) {
+    wlog::error("WolfClip: could not move %s into %s (%lu)", staged.c_str(), dir.c_str(),
+                GetLastError());
+    final = staged;  // the clip is fine, it just stays in .saving
+  }
+  {
+    std::lock_guard<std::mutex> lk(strMu_);
+    lastClip_ = final;
+  }
+  wlog::info("WolfClip: saved and verified %s", final.c_str());
+  if (ev_.saved) ev_.saved(final);
+}
+
+void ObsEngine::recoverStaging() {
+  // A crash or power loss during a save leaves a file in .saving. Keep the
+  // complete ones, set the rest aside.
+  const std::string dir = cfg_.effectiveClipDir();
+  const std::string staging = dir + kStagingSub;
+  os_dir_t* d = os_opendir(staging.c_str());
+  if (!d) return;
+  std::vector<std::string> files;
+  while (os_dirent* e = os_readdir(d))
+    if (!e->directory) files.push_back(staging + "/" + e->d_name);
+  os_closedir(d);
+  for (const auto& f : files) {
+    std::string why;
+    bool ok = verifyClip(f, why);
+    std::string to = moveUnique(f, ok ? dir : dir + kDamagedSub);
+    wlog::warn("WolfClip: leftover from an interrupted save: %s -> %s%s", f.c_str(),
+               to.empty() ? "(could not move)" : to.c_str(), ok ? "" : (" (" + why + ")").c_str());
+  }
+}
+
+void ObsEngine::waitForSave() {
+  // Let a clip that is being written finish before the output goes away.
+  for (int i = 0; i < 3000 && savePending_; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
 
 void ObsEngine::onSaved(void* data, calldata_t*) {
@@ -538,13 +701,9 @@ void ObsEngine::onSaved(void* data, calldata_t*) {
     if (const char* p = calldata_string(&cd, "path")) path = p;
   }
   calldata_free(&cd);
+  if (!path.empty()) self->finishSave(path);
   self->savePending_ = false;
-  {
-    std::lock_guard<std::mutex> lk(self->strMu_);
-    self->lastClip_ = path;
-  }
-  wlog::info("WolfClip: saved %s", path.c_str());
-  if (self->ev_.saved) self->ev_.saved(path);
+  if (self->ev_.stateChanged) self->ev_.stateChanged();  // UI thread calls tick() -> next save
 }
 
 void ObsEngine::onOutputStop(void* data, calldata_t* cd) {
@@ -602,6 +761,7 @@ void ObsEngine::tick() {
     setError("Clip save timed out");
     if (ev_.saveFailed) ev_.saveFailed("Saving the clip timed out. See log.");
   }
+  pumpSaves();
 
   // Auto resolution: follow the game's real size once it is stable for 3 s.
   if (cfg_.resolution == "auto" && hooked_ && game_) {
@@ -668,13 +828,17 @@ std::string ObsEngine::applyConfig(const Config& next) {
                     prev.mic_audio != next.mic_audio ||
                     prev.audio_bitrate_kbps != next.audio_bitrate_kbps ||
                     prev.buffer_seconds != next.buffer_seconds ||
-                    prev.buffer_max_mb != next.buffer_max_mb;
+                    prev.buffer_max_mb != next.buffer_max_mb ||
+                    prev.mixed_audio_track != next.mixed_audio_track;
   bool captureChanged = prev.capture_mode != next.capture_mode ||
                         prev.window_class != next.window_class ||
                         prev.capture_cursor != next.capture_cursor;
   bool audioChanged = prev.desktop_audio != next.desktop_audio ||
                       prev.desktop_device != next.desktop_device ||
-                      prev.mic_audio != next.mic_audio || prev.mic_device != next.mic_device;
+                      prev.mic_audio != next.mic_audio || prev.mic_device != next.mic_device ||
+                      prev.mixed_audio_track != next.mixed_audio_track ||
+                      prev.game_audio_only != next.game_audio_only ||
+                      (next.game_audio_only && prev.window_class != next.window_class);
 
   std::string note;
   if (captureChanged) applyCaptureSettings();

@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -13,7 +14,8 @@ namespace {
 
 enum Ctl : int {
   C_RES = 200, C_SCALE, C_FPS, C_CODEC, C_RC, C_CQP, C_BITRATE, C_PRESET, C_BUFFER, C_POSTROLL,
-  C_DIR, C_BROWSE, C_HK_CLIP, C_HK_TOGGLE, C_MIC, C_DESKTOP, C_TOAST, C_SAVE, C_CANCEL, C_CONFIG
+  C_DIR, C_BROWSE, C_HK_CLIP, C_HK_TOGGLE, C_MIC, C_DESKTOP, C_TOAST, C_SAVE, C_CANCEL, C_CONFIG,
+  C_CONTAINER, C_FASTSTART, C_GAMEAUDIO, C_MIXED, C_SOUND, C_AUTOSTART, C_ARM
 };
 
 struct Opt { const wchar_t* label; const char* value; };
@@ -22,6 +24,7 @@ const std::vector<Opt> kScale = {{L"100% (no scaling)", "100"}, {L"75%", "75"}, 
 const std::vector<Opt> kFps = {{L"60", "60"}, {L"120", "120"}};
 const std::vector<Opt> kCodec = {{L"AV1 (falls back to HEVC, then H.264)", "av1"}, {L"HEVC (falls back to H.264)", "hevc"}, {L"H.264", "h264"}};
 const std::vector<Opt> kRc = {{L"CQP (constant quality)", "CQP"}, {L"VBR", "VBR"}, {L"CBR", "CBR"}};
+const std::vector<Opt> kContainer = {{L"MP4 (plays everywhere)", "mp4"}, {L"MKV (safest if the PC crashes)", "mkv"}, {L"MOV", "mov"}};
 const std::vector<Opt> kPreset = {{L"Quality", "quality"}, {L"Balanced", "balanced"}, {L"Speed", "speed"}, {L"High quality (AV1 only)", "highQuality"}};
 
 App* g_app = nullptr;
@@ -124,6 +127,14 @@ void populate(HWND w, const Config& c) {
   CheckDlgButton(w, C_DESKTOP, c.desktop_audio ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(w, C_MIC, c.mic_audio ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(w, C_TOAST, c.notify_on_save ? BST_CHECKED : BST_UNCHECKED);
+  fillCombo(w, C_CONTAINER, kContainer, c.container);
+  auto chk = [w](int id, bool on) { CheckDlgButton(w, id, on ? BST_CHECKED : BST_UNCHECKED); };
+  chk(C_FASTSTART, c.mp4_faststart);
+  chk(C_GAMEAUDIO, c.game_audio_only);
+  chk(C_MIXED, c.mixed_audio_track);
+  chk(C_SOUND, c.sound_on_save);
+  chk(C_AUTOSTART, c.start_with_windows);
+  chk(C_ARM, c.arm_on_launch);
 }
 
 Config collect(HWND w) {
@@ -148,6 +159,14 @@ Config collect(HWND w) {
   c.desktop_audio = IsDlgButtonChecked(w, C_DESKTOP) == BST_CHECKED;
   c.mic_audio = IsDlgButtonChecked(w, C_MIC) == BST_CHECKED;
   c.notify_on_save = IsDlgButtonChecked(w, C_TOAST) == BST_CHECKED;
+  c.container = comboValue(w, C_CONTAINER, kContainer);
+  auto on = [w](int id) { return IsDlgButtonChecked(w, id) == BST_CHECKED; };
+  c.mp4_faststart = on(C_FASTSTART);
+  c.game_audio_only = on(C_GAMEAUDIO);
+  c.mixed_audio_track = on(C_MIXED);
+  c.sound_on_save = on(C_SOUND);
+  c.start_with_windows = on(C_AUTOSTART);
+  c.arm_on_launch = on(C_ARM);
   return c;
 }
 
@@ -178,18 +197,39 @@ void build(HWND w) {
   y += RH;
   row(L"Save clip hotkey", HOTKEY_CLASSW, WS_BORDER | WS_TABSTOP, C_HK_CLIP, 160);
   row(L"Start/stop hotkey", HOTKEY_CLASSW, WS_BORDER | WS_TABSTOP, C_HK_TOGGLE, 160);
-  add(w, WC_BUTTONW, L"Desktop audio (track 1)", BS_AUTOCHECKBOX | WS_TABSTOP, X, y, W, 22, C_DESKTOP);
-  y += 24;
-  add(w, WC_BUTTONW, L"Microphone (track 2)", BS_AUTOCHECKBOX | WS_TABSTOP, X, y, W, 22, C_MIC);
-  y += 24;
-  add(w, WC_BUTTONW, L"Notify when a clip is saved", BS_AUTOCHECKBOX | WS_TABSTOP, X, y, W, 22, C_TOAST);
-  y += 36;
+  const int leftBottom = y;
+
+  // Right column: file, audio and startup options.
+  constexpr int RX = X + W + 28, RW = 290;
+  const DWORD cb = BS_AUTOCHECKBOX | WS_TABSTOP;
+  int ry = 12;
+  auto head = [&](const wchar_t* t) { add(w, L"STATIC", t, SS_LEFT, RX, ry + 3, RW, 20, -1); ry += 24; };
+  auto check = [&](const wchar_t* t, int id) { add(w, WC_BUTTONW, t, cb, RX + 8, ry, RW - 8, 22, id); ry += 24; };
+  head(L"Clip file");
+  add(w, WC_COMBOBOXW, L"", combo, RX + 8, ry, RW - 8, 200, C_CONTAINER);
+  ry += RH;
+  check(L"Fast start (MP4/MOV preview before full download)", C_FASTSTART);
+  ry += 8;
+  head(L"Audio");
+  check(L"Desktop audio", C_DESKTOP);
+  check(L"Game audio only (no Discord, music, browser)", C_GAMEAUDIO);
+  check(L"Microphone", C_MIC);
+  check(L"Track 1 = desktop + mic mixed (for sharing)", C_MIXED);
+  ry += 8;
+  head(L"Notifications and startup");
+  check(L"Notify when a clip is saved", C_TOAST);
+  check(L"Play a sound when a clip is saved or fails", C_SOUND);
+  check(L"Start WolfClip with Windows", C_AUTOSTART);
+  check(L"Start recording when WolfClip starts", C_ARM);
+
+  y = std::max(leftBottom, ry) + 12;
+  constexpr int RIGHT = RX + RW;
   add(w, WC_BUTTONW, L"Edit config.json", BS_PUSHBUTTON | WS_TABSTOP, L, y, 120, 28, C_CONFIG);
-  add(w, WC_BUTTONW, L"Save", BS_DEFPUSHBUTTON | WS_TABSTOP, X + W - 170, y, 80, 28, C_SAVE);
-  add(w, WC_BUTTONW, L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, X + W - 80, y, 80, 28, C_CANCEL);
+  add(w, WC_BUTTONW, L"Save", BS_DEFPUSHBUTTON | WS_TABSTOP, RIGHT - 170, y, 80, 28, C_SAVE);
+  add(w, WC_BUTTONW, L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, RIGHT - 80, y, 80, 28, C_CANCEL);
   y += 40;
 
-  RECT r{0, 0, dpiScale(X + W + L), dpiScale(y)};
+  RECT r{0, 0, dpiScale(RIGHT + L), dpiScale(y)};
   AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(w, GWL_STYLE), FALSE, 0);
   SetWindowPos(w, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
 }

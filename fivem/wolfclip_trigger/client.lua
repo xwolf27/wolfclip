@@ -78,6 +78,11 @@ if Config.Triggers.command then
     end, false)
 end
 
+if Config.KeyMapping then
+    RegisterCommand('wolfclip_save', function() clip('hotkey') end, false)
+    RegisterKeyMapping('wolfclip_save', 'WolfClip: save clip', 'keyboard', Config.KeyMappingDefault or '')
+end
+
 -- Other resources can ask for a clip:
 --   exports.wolfclip_trigger:clip('heist')                (client side)
 --   TriggerClientEvent('wolfclip:clip', playerId, 'heist') (server side)

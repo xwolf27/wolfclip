@@ -4,9 +4,14 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include <mmsystem.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -23,10 +28,61 @@ enum MenuId : UINT {
   ID_SAVE = 100, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
 };
 
+App* g_hookApp = nullptr;  // for the low-level keyboard hook callback
+
 struct ToastMsg {
   std::string title, text;
   bool error;
 };
+
+// Short sine tones built once as in-memory WAV files for PlaySound. Saved = two
+// rising notes, failed = one low note. They are quiet and under 0.3 s so they
+// do not stand out much if desktop audio records them into the next clip.
+std::vector<uint8_t> makeTone(std::initializer_list<std::pair<float, int>> notes) {
+  const int rate = 44100;
+  std::vector<int16_t> pcm;
+  for (auto [hz, ms] : notes) {
+    int n = rate * ms / 1000;
+    for (int i = 0; i < n; ++i) {
+      float t = (float)i / rate;
+      float env = std::min(1.0f, std::min(i, n - i) / (rate * 0.01f));  // 10 ms fade in and out
+      pcm.push_back((int16_t)(std::sin(6.2831853f * hz * t) * env * 6000));
+    }
+  }
+  auto put32 = [](std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back((uint8_t)(x >> (8 * i))); };
+  auto put16 = [](std::vector<uint8_t>& v, uint16_t x) { v.push_back((uint8_t)x); v.push_back((uint8_t)(x >> 8)); };
+  const uint32_t dataBytes = (uint32_t)(pcm.size() * 2);
+  std::vector<uint8_t> w;
+  w.insert(w.end(), {'R', 'I', 'F', 'F'}); put32(w, 36 + dataBytes);
+  w.insert(w.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '}); put32(w, 16);
+  put16(w, 1); put16(w, 1); put32(w, rate); put32(w, rate * 2); put16(w, 2); put16(w, 16);
+  w.insert(w.end(), {'d', 'a', 't', 'a'}); put32(w, dataBytes);
+  const auto* b = reinterpret_cast<const uint8_t*>(pcm.data());
+  w.insert(w.end(), b, b + dataBytes);
+  return w;
+}
+
+void playCue(bool ok) {
+  static const std::vector<uint8_t> good = makeTone({{880.f, 90}, {1320.f, 120}});
+  static const std::vector<uint8_t> bad = makeTone({{330.f, 260}});
+  const auto& w = ok ? good : bad;
+  PlaySoundW(reinterpret_cast<LPCWSTR>(w.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+}
+
+// Start with Windows: one value under HKCU Run. No admin rights needed.
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+void syncAutostart(bool on) {
+  if (on) {
+    wchar_t exe[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(exe, n) + L"\"";
+    LSTATUS r = RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, L"WolfClip", REG_SZ, cmd.c_str(),
+                                (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    if (r != ERROR_SUCCESS) wlog::warn("WolfClip: could not write the autostart entry (%ld)", (long)r);
+  } else {
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, L"WolfClip");  // absent is fine
+  }
+}
 
 // Tray icon drawn at runtime: a filled dot whose colour shows the state.
 HICON makeDotIcon(COLORREF rgb) {
@@ -159,14 +215,22 @@ bool App::init(std::string& err) {
   ev.saved = [h](const std::string& path) {
     PostMessageW(h, WM_APP_SAVED, 0, (LPARAM) new std::string(path));
   };
-  ev.saveFailed = [this](const std::string& why) { postToast("Clip not saved", why, true); };
+  ev.saveFailed = [this](const std::string& why) {
+    if (soundOn_) playCue(false);
+    postToast("Clip not saved", why, true);
+  };
+  soundOn_ = cfg_.sound_on_save;
+  syncAutostart(cfg_.start_with_windows);
 
   if (!engine_.startup(cfg_, std::move(ev), err)) return false;
 
   scheduler_.setTiming(cfg_.post_roll_ms, cfg_.merge_max_ms);
   scheduler_.start([this](const std::string& tag) {
     std::string e;
-    if (!engine_.requestSave(tag, e)) postToast("Clip not saved", e, true);
+    if (!engine_.requestSave(tag, e)) {
+      if (soundOn_) playCue(false);
+      postToast("Clip not saved", e, true);
+    }
   });
 
   restartServer();
@@ -186,6 +250,9 @@ void App::shutdown() {
     UnregisterHotKey(hwnd_, kHotkeyClip);
     UnregisterHotKey(hwnd_, kHotkeyToggle);
   }
+  if (llHook_) UnhookWindowsHookEx(llHook_);
+  llHook_ = nullptr;
+  g_hookApp = nullptr;
   server_.stop();
   scheduler_.stop();
   engine_.shutdown();
@@ -237,34 +304,113 @@ void App::applyConfig(const Config& next, bool fromFile) {
   cfg_ = next;
   std::string note = engine_.applyConfig(next);
   scheduler_.setTiming(next.post_roll_ms, next.merge_max_ms);
+  soundOn_ = next.sound_on_save;
+  if (prev.start_with_windows != next.start_with_windows) syncAutostart(next.start_with_windows);
   if (prev.port != next.port) restartServer();
-  if (prev.hotkey_clip != next.hotkey_clip || prev.hotkey_toggle != next.hotkey_toggle)
+  if (prev.hotkey_clip != next.hotkey_clip || prev.hotkey_toggle != next.hotkey_toggle ||
+      prev.hotkey_fallback_hook != next.hotkey_fallback_hook)
     registerHotkeys();
   updateTray();
   if (!note.empty()) toast("Settings applied", note);
   else if (fromFile) toast("Settings applied", "config.json reloaded");
 }
 
-void App::registerHotkeys() {
-  UnregisterHotKey(hwnd_, kHotkeyClip);
-  UnregisterHotKey(hwnd_, kHotkeyToggle);
-  auto reg = [this](int id, const std::string& s) {
+void App::registerHotkeys(bool quiet) {
+  // RegisterHotKey is delivered by Windows whatever window is in front,
+  // fullscreen and elevated games included. It fails only when another app
+  // already owns the same combination.
+  const std::string keys[2] = {cfg_.hotkey_clip, cfg_.hotkey_toggle};
+  const int ids[2] = {kHotkeyClip, kHotkeyToggle};
+  for (int i = 0; i < 2; ++i) {
+    if (!quiet || !hkOk_[i]) UnregisterHotKey(hwnd_, ids[i]);
+    if (quiet && hkOk_[i]) continue;
     unsigned mods, vk;
-    if (s.empty() || !parseHotkey(s, mods, vk)) return;
-    if (!RegisterHotKey(hwnd_, id, mods | MOD_NOREPEAT, vk)) {
-      wlog::warn("WolfClip: hotkey %s is taken by another app", s.c_str());
-      toast("Hotkey unavailable", s + " is already used by another app. Pick another in Settings.", true);
+    hkOk_[i] = false;
+    if (keys[i].empty() || !parseHotkey(keys[i], mods, vk)) {
+      hkOk_[i] = true;  // nothing to register
+      continue;
     }
-  };
-  reg(kHotkeyClip, cfg_.hotkey_clip);
-  reg(kHotkeyToggle, cfg_.hotkey_toggle);
+    hkOk_[i] = RegisterHotKey(hwnd_, ids[i], mods | MOD_NOREPEAT, vk) != 0;
+    if (hkOk_[i]) {
+      if (!hkWarned_[i].empty()) wlog::info("WolfClip: hotkey %s registered", keys[i].c_str());
+      hkWarned_[i].clear();
+    } else if (hkWarned_[i] != keys[i]) {
+      hkWarned_[i] = keys[i];
+      wlog::warn("WolfClip: hotkey %s is taken by another app", keys[i].c_str());
+      toast("Hotkey in use by another app",
+            keys[i] + (cfg_.hotkey_fallback_hook
+                           ? " is held by another app. WolfClip watches the key another way "
+                             "and takes it over when it is free."
+                           : " is held by another app. Pick another key in Settings."),
+            true);
+    }
+  }
+  syncFallbackHook();
+}
+
+
+void App::syncFallbackHook() {
+  bool want = cfg_.hotkey_fallback_hook && (!hkOk_[0] || !hkOk_[1]);
+  if (llHook_ && (!want || ticks_ % 10 == 0)) {
+    // Also re-installed every 10 s: Windows silently drops a low-level hook
+    // whose thread was busy for longer than LowLevelHooksTimeout.
+    UnhookWindowsHookEx(llHook_);
+    llHook_ = nullptr;
+  }
+  if (want && !llHook_) {
+    g_hookApp = this;
+    llHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, llKeyboard, inst_, 0);
+    if (!llHook_) wlog::warn("WolfClip: keyboard fallback hook failed (%lu)", GetLastError());
+  }
+}
+
+LRESULT CALLBACK App::llKeyboard(int code, WPARAM wp, LPARAM lp) {
+  App* a = g_hookApp;
+  if (code == HC_ACTION && a) {
+    const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+    const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+    const bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
+    const std::string keys[2] = {a->cfg_.hotkey_clip, a->cfg_.hotkey_toggle};
+    const int ids[2] = {kHotkeyClip, kHotkeyToggle};
+    for (int i = 0; i < 2; ++i) {
+      if (a->hkOk_[i]) continue;
+      unsigned mods, vk;
+      if (keys[i].empty() || !parseHotkey(keys[i], mods, vk) || k->vkCode != vk) continue;
+      if (up) { a->llDown_[i] = false; continue; }
+      if (!down || a->llDown_[i]) continue;  // ignore auto-repeat
+      auto held = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
+      unsigned now = (held(VK_CONTROL) ? MOD_CONTROL : 0) | (held(VK_MENU) ? MOD_ALT : 0) |
+                     (held(VK_SHIFT) ? MOD_SHIFT : 0) |
+                     ((held(VK_LWIN) || held(VK_RWIN)) ? MOD_WIN : 0);
+      if (now != mods) continue;
+      a->llDown_[i] = true;
+      PostMessageW(a->hwnd_, WM_HOTKEY, ids[i], 0);
+    }
+  }
+  return CallNextHookEx(nullptr, code, wp, lp);  // never swallow the key
+}
+
+void App::manualClip(const char* source) {
+  // One clip per press, even when the same key reaches us twice (WolfClip
+  // hotkey plus a FiveM key binding on the same key, or a bouncy key).
+  long long now = (long long)GetTickCount64();
+  long long last = lastManualMs_.load();
+  if (now - last < 1500 || !lastManualMs_.compare_exchange_strong(last, now)) {
+    wlog::info("WolfClip: ignored duplicate clip request (%s)", source);
+    return;
+  }
+  scheduler_.trigger(source, 0);
 }
 
 void App::restartServer() {
   serverError_.clear();
   std::string err;
   if (!server_.start(
-          cfg_.port, [this](const std::string& reason) { scheduler_.trigger(reason); },
+          cfg_.port,
+          [this](const std::string& reason) {
+            if (reason == "hotkey") manualClip("hotkey");  // FiveM key binding: save now
+            else scheduler_.trigger(reason);
+          },
           [this] { return statusJson(); }, err)) {
     serverError_ = err;
     wlog::warn("WolfClip: trigger API not started: %s", err.c_str());
@@ -279,13 +425,14 @@ std::string App::statusJson() {
                 "\"encoder\":\"%s\",\"codec\":\"%s\",\"encoder_fallback\":%s,"
                 "\"resolution\":\"%ux%u\",\"canvas\":\"%ux%u\",\"fps\":%u,"
                 "\"buffer_seconds\":%d,\"buffered_seconds\":%d,\"clip_pending\":%s,"
-                "\"last_clip\":\"%s\",\"error\":\"%s\"}",
+                "\"last_clip\":\"%s\",\"error\":\"%s\",\"hotkey\":\"%s\"}",
                 s.recording ? "true" : "false", s.armed ? "true" : "false",
                 s.hooked ? "true" : "false", jsonEscape(s.hookedExe).c_str(),
                 jsonEscape(s.encoder).c_str(), s.codec.c_str(),
                 s.encoderFellBack ? "true" : "false", s.outW, s.outH, s.baseW, s.baseH, s.fps,
                 s.bufferSeconds, s.bufferedSeconds, scheduler_.pending() ? "true" : "false",
-                jsonEscape(s.lastClip).c_str(), jsonEscape(s.lastError).c_str());
+                jsonEscape(s.lastClip).c_str(), jsonEscape(s.lastError).c_str(),
+                hkOk_[0] ? "registered" : (llHook_ ? "fallback_hook" : "unavailable"));
   return buf;
 }
 
@@ -390,7 +537,7 @@ void App::showMenu() {
   PostMessageW(hwnd_, WM_NULL, 0, 0);
 
   switch (cmd) {
-    case ID_SAVE: scheduler_.trigger("manual", 0); break;
+    case ID_SAVE: manualClip("manual"); break;
     case ID_TOGGLE: engine_.setArmed(!engine_.armed()); updateTray(); break;
     case ID_OPEN_CLIPS: openClipsFolder(false); break;
     case ID_SETTINGS: showSettingsDialog(*this); break;
@@ -446,6 +593,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     case WM_APP_STATE:
+      engine_.tick();  // also issues the next queued save right away
       updateTray();
       return 0;
     case WM_APP_TOAST: {
@@ -457,11 +605,12 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_SAVED: {
       std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
       lastToastedClip_ = *path;
+      if (cfg_.sound_on_save) playCue(true);
       if (cfg_.notify_on_save) toast("Clip saved", fileName(*path));
       return 0;
     }
     case WM_HOTKEY:
-      if (wp == kHotkeyClip) scheduler_.trigger("manual", 0);
+      if (wp == kHotkeyClip) manualClip("manual");
       if (wp == kHotkeyToggle) {
         engine_.setArmed(!engine_.armed());
         toast("WolfClip", engine_.armed() ? "Recording on" : "Recording off");
@@ -472,6 +621,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kTimer) {
         engine_.tick();
         checkConfigFile();
+        if (++ticks_ % 5 == 0 && (!hkOk_[0] || !hkOk_[1])) registerHotkeys(true);  // retry taken keys
         updateTray();
       }
       return 0;

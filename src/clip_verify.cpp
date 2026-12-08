@@ -1,0 +1,137 @@
+#include "clip_verify.h"
+#include "config.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace {
+
+struct File {
+  FILE* f = nullptr;
+  explicit File(const std::string& p) { f = _wfopen(widen(p).c_str(), L"rb"); }
+  ~File() { if (f) fclose(f); }
+  bool read(void* dst, size_t n) { return f && fread(dst, 1, n, f) == n; }
+  bool seek(uint64_t pos) { return f && _fseeki64(f, (long long)pos, SEEK_SET) == 0; }
+};
+
+uint64_t fileSize(const std::string& p) {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  if (!GetFileAttributesExW(widen(p).c_str(), GetFileExInfoStandard, &d)) return 0;
+  return (uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+}
+
+uint64_t be(const uint8_t* b, int n) {
+  uint64_t v = 0;
+  for (int i = 0; i < n; ++i) v = (v << 8) | b[i];
+  return v;
+}
+
+bool verifyIsoBmff(File& f, uint64_t size, std::string& why) {
+  bool ftyp = false, moov = false, mdat = false;
+  uint64_t pos = 0;
+  while (pos < size) {
+    uint8_t h[16];
+    if (!f.seek(pos) || !f.read(h, 8)) { why = "cut off inside a box header"; return false; }
+    uint64_t len = be(h, 4);
+    uint64_t hdr = 8;
+    if (len == 1) {  // 64-bit "largesize"
+      if (!f.read(h + 8, 8)) { why = "cut off inside a box header"; return false; }
+      len = be(h + 8, 8);
+      hdr = 16;
+    } else if (len == 0) {
+      len = size - pos;  // box runs to end of file
+    }
+    if (len < hdr || len > size - pos) { why = "a box runs past the end of the file (truncated)"; return false; }
+    if (!std::memcmp(h + 4, "ftyp", 4)) ftyp = true;
+    if (!std::memcmp(h + 4, "moov", 4)) moov = true;
+    if (!std::memcmp(h + 4, "mdat", 4)) mdat = true;
+    pos += len;
+  }
+  if (!ftyp) { why = "no ftyp box"; return false; }
+  if (!moov) { why = "no moov index (the muxer did not finish)"; return false; }
+  if (!mdat) { why = "no media data"; return false; }
+  return true;
+}
+
+// EBML variable-length integer. Returns length in bytes (0 on error).
+int readVint(File& f, uint64_t& value, bool& unknown, bool keepMarker) {
+  uint8_t b0;
+  if (!f.read(&b0, 1) || b0 == 0) return 0;
+  int len = 1;
+  while (!(b0 & (0x80 >> (len - 1)))) ++len;
+  uint64_t v = keepMarker ? b0 : (b0 & (0xFF >> len));
+  bool allOnes = (b0 & (0xFF >> len)) == (0xFF >> len);
+  for (int i = 1; i < len; ++i) {
+    uint8_t b;
+    if (!f.read(&b, 1)) return 0;
+    v = (v << 8) | b;
+    if (b != 0xFF) allOnes = false;
+  }
+  value = v;
+  unknown = allOnes;
+  return len;
+}
+
+bool verifyMatroska(File& f, uint64_t size, std::string& why) {
+  uint64_t id, len;
+  bool unk;
+  int n1 = readVint(f, id, unk, true);
+  int n2 = n1 ? readVint(f, len, unk, false) : 0;
+  if (!n1 || !n2 || id != 0x1A45DFA3) { why = "not a Matroska file"; return false; }
+  uint64_t pos = n1 + n2 + len;  // skip EBML header
+  if (!f.seek(pos)) { why = "cut off after the header"; return false; }
+  n1 = readVint(f, id, unk, true);
+  n2 = n1 ? readVint(f, len, unk, false) : 0;
+  if (!n1 || !n2 || id != 0x18538067) { why = "no Segment"; return false; }
+  if (unk) { why = "segment size never written (the muxer did not finish)"; return false; }
+  if (pos + n1 + n2 + len != size) { why = "segment size does not match the file (truncated)"; return false; }
+  return true;
+}
+
+std::string lowerExt(const std::string& p) {
+  auto dot = p.find_last_of('.');
+  std::string e = dot == std::string::npos ? "" : p.substr(dot + 1);
+  for (auto& c : e) c = (char)tolower((unsigned char)c);
+  return e;
+}
+
+} // namespace
+
+bool fileExists(const std::string& p) {
+  return GetFileAttributesW(widen(p).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+std::string fileNameOf(const std::string& p) {
+  auto s = p.find_last_of("/\\");
+  return s == std::string::npos ? p : p.substr(s + 1);
+}
+
+bool verifyClip(const std::string& path, std::string& why) {
+  uint64_t size = fileSize(path);
+  if (size < 4096) { why = "file is missing or nearly empty"; return false; }
+  File f(path);
+  if (!f.f) { why = "file cannot be opened"; return false; }
+  std::string ext = lowerExt(path);
+  if (ext == "mp4" || ext == "mov") return verifyIsoBmff(f, size, why);
+  if (ext == "mkv") return verifyMatroska(f, size, why);
+  return true;  // unknown container: size check only
+}
+
+std::string moveUnique(const std::string& from, const std::string& toDir) {
+  CreateDirectoryW(widen(toDir).c_str(), nullptr);
+  std::string name = fileNameOf(from);
+  auto dot = name.find_last_of('.');
+  std::string stem = dot == std::string::npos ? name : name.substr(0, dot);
+  std::string ext = dot == std::string::npos ? "" : name.substr(dot);
+  for (int i = 1; i < 1000; ++i) {
+    std::string to = toDir + "/" + stem + (i == 1 ? "" : " (" + std::to_string(i) + ")") + ext;
+    // No REPLACE_EXISTING: never overwrite another clip.
+    if (MoveFileExW(widen(from).c_str(), widen(to).c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH))
+      return to;
+    if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) return "";
+  }
+  return "";
+}

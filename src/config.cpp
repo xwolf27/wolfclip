@@ -87,6 +87,8 @@ void Config::validate() {
   buffer_seconds = clampv(buffer_seconds, 10, 600);
   buffer_max_mb = clampv(buffer_max_mb, 256, 16384);
   if (filename_format.empty()) filename_format = "FiveM %CCYY-%MM-%DD %hh-%mm-%ss";
+  container = lower(container);
+  if (container != "mp4" && container != "mkv" && container != "mov") container = "mp4";
 
   post_roll_ms = clampv(post_roll_ms, 0, 30000);
   // A merged clip must still contain the first event, so cap the extension
@@ -110,12 +112,14 @@ std::string Config::effectiveClipDir() const {
   X(codec, string) X(rate_control, string) X(cqp, int) X(bitrate_kbps, int)              \
   X(keyint_sec, int) X(amf_preset, string) X(bframes, int) X(skip_encoders, string)     \
   X(desktop_audio, bool) X(desktop_device, string) X(mic_audio, bool)                    \
-  X(mic_device, string) X(audio_bitrate_kbps, int)                                       \
+  X(mic_device, string) X(audio_bitrate_kbps, int) X(game_audio_only, bool)              \
+  X(mixed_audio_track, bool) X(container, string) X(mp4_faststart, bool)                 \
   X(capture_mode, string) X(window_class, string) X(capture_cursor, bool)                \
   X(record_only_when_hooked, bool)                                                       \
   X(buffer_seconds, int) X(buffer_max_mb, int) X(clip_dir, string)                       \
   X(filename_format, string) X(post_roll_ms, int) X(merge_max_ms, int)                   \
-  X(hotkey_clip, string) X(hotkey_toggle, string) X(port, int) X(notify_on_save, bool)
+  X(hotkey_clip, string) X(hotkey_toggle, string) X(hotkey_fallback_hook, bool) X(port, int) X(notify_on_save, bool) \
+  X(sound_on_save, bool) X(start_with_windows, bool) X(arm_on_launch, bool)
 
 static void setField(obs_data_t* d, const char* k, const std::string& v) { obs_data_set_string(d, k, v.c_str()); }
 static void setField(obs_data_t* d, const char* k, int v) { obs_data_set_int(d, k, v); }

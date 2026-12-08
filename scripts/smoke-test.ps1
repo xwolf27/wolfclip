@@ -83,6 +83,10 @@ elseif (-not $status.recording) {
   $cfgPath = Join-Path $env:APPDATA "WolfClip\config.json"
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   $dir = if ($cfg.clip_dir) { $cfg.clip_dir } else { Join-Path ([Environment]::GetFolderPath("MyVideos")) "WolfClip" }
+  # Keys missing from config.json mean the default.
+  $ext = if ($cfg.container) { [string]$cfg.container } else { "mp4" }
+  if ($ext -eq "mov" -and $status.codec -eq "av1") { $ext = "mp4" }
+  $faststart = if ($null -eq $cfg.mp4_faststart) { $true } else { [bool]$cfg.mp4_faststart }
   $start = Get-Date
   for ($i = 0; $i -lt 3; $i++) {
     $r = Http "POST" "/clip" @{ "Content-Type" = "text/plain"; "Origin" = $nui } '{"reason":"smoke"}'
@@ -94,17 +98,39 @@ elseif (-not $status.recording) {
   $new = @()
   for ($t = 0; $t -lt $wait; $t++) {
     Start-Sleep 1
-    $new = @(Get-ChildItem $dir -Filter *.mp4 -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $start })
+    $new = @(Get-ChildItem $dir -Filter "*.$ext" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $start })
     $s = (Http "GET" "/status").Body | ConvertFrom-Json
     if ($new.Count -ge 1 -and -not $s.clip_pending -and $t -ge 3) { break }
   }
   Start-Sleep 3   # catch a wrongly-split second clip
-  $new = @(Get-ChildItem $dir -Filter *.mp4 -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $start })
+  $new = @(Get-ChildItem $dir -Filter "*.$ext" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $start })
   Check "burst of 3 triggers saved exactly 1 clip" ($new.Count -eq 1) "found $($new.Count)"
   if ($new.Count -ge 1) {
     $clip = $new[0]
     Write-Host "      $($clip.Name)  $([math]::Round($clip.Length / 1MB, 1)) MB"
-    Check "clip name carries the reason" ($clip.Name -like "*smoke*.mp4")
+    Check "clip name carries the reason" ($clip.Name -like "*smoke*.$ext")
+    $staging = @(Get-ChildItem (Join-Path $dir ".saving") -Force -File -ErrorAction SilentlyContinue)
+    Check "nothing left in the .saving folder" ($staging.Count -eq 0) "found $($staging.Count)"
+    $damaged = @(Get-ChildItem (Join-Path $dir "damaged") -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $start })
+    Check "no clip moved to damaged" ($damaged.Count -eq 0) "found $($damaged.Count)"
+    if ($ext -ne "mkv") {
+      # Top-level box order: with fast start the moov index comes before mdat.
+      $fs = [IO.File]::OpenRead($clip.FullName); $br = New-Object IO.BinaryReader($fs)
+      $order = @(); $pos = 0L
+      while ($pos -lt $fs.Length -and $order.Count -lt 20) {
+        $fs.Position = $pos; $b = $br.ReadBytes(16)
+        $len = [long](([uint32]$b[0] -shl 24) -bor ([uint32]$b[1] -shl 16) -bor ([uint32]$b[2] -shl 8) -bor $b[3])
+        $type = [Text.Encoding]::ASCII.GetString($b, 4, 4)
+        if ($len -eq 1) { $len = 0L; for ($k = 8; $k -lt 16; $k++) { $len = ($len -shl 8) -bor $b[$k] } }
+        if ($len -eq 0) { $len = $fs.Length - $pos }
+        $order += $type; $pos += $len
+      }
+      $fs.Close()
+      Write-Host "      boxes: $($order -join ' ')"
+      $mi = [array]::IndexOf($order, "moov"); $di = [array]::IndexOf($order, "mdat")
+      if ($faststart) { Check "fast start: moov before mdat" ($mi -ge 0 -and $mi -lt $di) }
+      else { Check "no fast start: moov after mdat" ($mi -gt $di) }
+    }
     $ffprobe = Get-Command ffprobe -ErrorAction SilentlyContinue
     if ($ffprobe) {
       $probe = & ffprobe -v error -show_entries "stream=codec_type,codec_name,width,height,avg_frame_rate,channels:format=duration" -of json $clip.FullName | ConvertFrom-Json
@@ -116,7 +142,9 @@ elseif (-not $status.recording) {
       # Keys missing from config.json mean the default (true).
       $desk = if ($null -eq $cfg.desktop_audio) { $true } else { [bool]$cfg.desktop_audio }
       $mic = if ($null -eq $cfg.mic_audio) { $true } else { [bool]$cfg.mic_audio }
+      $mixed = if ($null -eq $cfg.mixed_audio_track) { $true } else { [bool]$cfg.mixed_audio_track }
       $wantAudio = [int]$desk + [int]$mic
+      if ($desk -and $mic -and $mixed) { $wantAudio = 3 }  # mix + desktop + mic
       Check "clip has $wantAudio audio track(s)" ($a.Count -eq $wantAudio) "found $($a.Count)"
       Check "clip resolution matches status" ("$($v[0].width)x$($v[0].height)" -eq $status.resolution) `
         "clip $($v[0].width)x$($v[0].height), status $($status.resolution)"

@@ -8,9 +8,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct EngineStatus {
   bool armed = false;         // user wants recording
@@ -54,7 +56,7 @@ public:
   // through EngineEvents::saved / saveFailed.
   bool requestSave(const std::string& tag, std::string& err);
 
-  // Call about once a second from the UI thread.
+  // Call about once a second from the UI thread, and on stateChanged.
   void tick();
 
   EngineStatus status();
@@ -74,6 +76,10 @@ private:
   void releaseOutputAndEncoders();
   void canvasForConfig(uint32_t& w, uint32_t& h) const;
   void setError(const std::string& e);
+  void pumpSaves();                   // issue the next queued save if none is in flight
+  void finishSave(const std::string& stagedPath);
+  void recoverStaging();              // files left in .saving by a crash
+  void waitForSave();
 
   static void onHooked(void* data, calldata_t* cd);
   static void onUnhooked(void* data, calldata_t* cd);
@@ -91,8 +97,8 @@ private:
   obs_source_t* desktop_ = nullptr;
   obs_source_t* mic_ = nullptr;
   obs_encoder_t* venc_ = nullptr;
-  obs_encoder_t* aencDesktop_ = nullptr;
-  obs_encoder_t* aencMic_ = nullptr;
+  std::vector<obs_encoder_t*> aenc_;  // one AAC encoder per clip audio track
+  bool desktopIsProcess_ = false;     // desktop_ is wasapi_process_output_capture
   obs_output_t* replay_ = nullptr;
 
   uint32_t baseW_ = 0, baseH_ = 0, outW_ = 0, outH_ = 0;
@@ -113,6 +119,13 @@ private:
   clock::time_point retryAfter_{};
   int sizeMismatchTicks_ = 0;
   std::string lastStartError_;
+
+  // Saves. One in flight at a time: obs-ffmpeg-mux reads the file name when it
+  // starts muxing and reports it back only after, so overlapping saves could
+  // swap or overwrite names. Each clip is written into <clip dir>/.saving,
+  // checked, and only then moved into the clip folder.
+  std::deque<std::string> saveQueue_;  // tags
+  std::string saveDir_;               // strMu_: final folder of the save in flight
 
   std::string hookedExe_, lastClip_, lastError_;
 };

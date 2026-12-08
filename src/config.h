@@ -24,9 +24,15 @@ struct Config {
   // Only for testing the fallback chain.
   std::string skip_encoders;
 
-  // Audio. Track 1 = desktop, track 2 = mic.
+  // Audio. With mixed_audio_track and both sources on: track 1 = desktop + mic
+  // mixed (what players and Discord play), track 2 = desktop, track 3 = mic.
+  // Otherwise track 1 = desktop, track 2 = mic.
   bool desktop_audio = true;
   std::string desktop_device = "default";
+  // true = capture only the game's own audio (Windows per-process loopback of
+  // the window_class process), so Discord, music and browser stay out.
+  bool game_audio_only = false;
+  bool mixed_audio_track = true;
   bool mic_audio = true;
   std::string mic_device = "default";
   int audio_bitrate_kbps = 192;
@@ -43,16 +49,26 @@ struct Config {
   int buffer_max_mb = 4096;
   std::string clip_dir;               // empty = %USERPROFILE%/Videos/WolfClip
   std::string filename_format = "FiveM %CCYY-%MM-%DD %hh-%mm-%ss";
+  // Clip file container: "mp4" | "mkv" | "mov". Packets are remuxed, never re-encoded.
+  std::string container = "mp4";
+  bool mp4_faststart = true;          // index at the front: previews and streams before full download
 
   // Triggers.
   int post_roll_ms = 4000;            // event triggers: keep recording this long before saving
   int merge_max_ms = 20000;           // bursts merge into one clip, capped at this extension
   std::string hotkey_clip = "F9";
   std::string hotkey_toggle = "Ctrl+F10";
+  // If another app already owns a hotkey, also watch the keyboard with a
+  // low-level hook in this process (no DLL, nothing injected) until the key
+  // can be registered. Never blocks the key from reaching other apps.
+  bool hotkey_fallback_hook = true;
   int port = 47800;
 
-  // UI.
+  // UI and startup.
   bool notify_on_save = true;
+  bool sound_on_save = true;          // short tone on save, low tone on failure (toasts hide in fullscreen)
+  bool start_with_windows = false;    // HKCU Run entry
+  bool arm_on_launch = true;          // start the replay buffer as soon as WolfClip starts
 
   // Helpers.
   void validate();                    // clamp and normalise every field

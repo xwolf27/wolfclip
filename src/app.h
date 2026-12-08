@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <string>
 
 class App {
@@ -28,7 +29,10 @@ private:
   void shutdown();
 
   void applyConfig(const Config& next, bool fromFile);
-  void registerHotkeys();
+  void registerHotkeys(bool quiet = false);
+  void syncFallbackHook();
+  void manualClip(const char* source);
+  static LRESULT CALLBACK llKeyboard(int code, WPARAM wp, LPARAM lp);
   void restartServer();
   void checkConfigFile();
 
@@ -48,12 +52,21 @@ private:
   int iconState_ = -1;
 
   Config cfg_;
+  std::atomic<bool> soundOn_{true};  // read from libobs threads
   FILETIME cfgMtime_{};
   ObsEngine engine_;
   ClipScheduler scheduler_;
   TriggerServer server_;
   std::string serverError_;
   std::string lastToastedClip_;
+
+  // Hotkeys: index 0 = save clip, 1 = start/stop.
+  bool hkOk_[2] = {false, false};
+  std::string hkWarned_[2];           // last key string we toasted about
+  HHOOK llHook_ = nullptr;
+  bool llDown_[2] = {false, false};
+  int ticks_ = 0;
+  std::atomic<long long> lastManualMs_{0};
 };
 
 // Settings dialog (settings_dialog.cpp). Opens or focuses the single instance.
