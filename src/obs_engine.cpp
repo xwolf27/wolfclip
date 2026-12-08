@@ -20,7 +20,12 @@
 
 namespace {
 
+#ifdef WOLFCLIP_TEST_CPU_ENCODER
+// Test builds also load obs-x264 if it is present (copy core/obs-x264 from the OBS zip by hand).
+constexpr const char* kModules[] = {"win-capture", "win-wasapi", "obs-ffmpeg", "obs-x264"};
+#else
 constexpr const char* kModules[] = {"win-capture", "win-wasapi", "obs-ffmpeg"};
+#endif
 
 // game_capture keys (game-capture.c SETTING_*).
 constexpr const char* kGcMode = "capture_mode";
@@ -58,6 +63,7 @@ std::vector<const char*> encoderChain(const std::string& codec) {
 #ifdef WOLFCLIP_TEST_CPU_ENCODER
   // Test builds only (machines without an AMD GPU, e.g. a VM). These are CPU
   // encoders and need a CPU readback, which the release build never allows.
+  chain.push_back("obs_x264");
   chain.push_back("ffmpeg_openh264");
   chain.push_back("ffmpeg_svt_av1");
 #endif
@@ -68,7 +74,7 @@ const char* codecOf(const std::string& id) {
   if (id.rfind("av1", 0) == 0) return "av1";
   if (id.rfind("h265", 0) == 0) return "hevc";
   if (id.rfind("h264", 0) == 0) return "h264";
-  if (id == "ffmpeg_openh264") return "h264";
+  if (id == "ffmpeg_openh264" || id == "obs_x264") return "h264";
   if (id == "ffmpeg_svt_av1") return "av1";
   return "";
 }
@@ -138,6 +144,7 @@ bool ObsEngine::loadModules(std::string& err) {
     std::string data = root + name + "/data";
     obs_module_t* mod = nullptr;
     int code = obs_open_module(&mod, bin.c_str(), data.c_str());
+    if (code != MODULE_SUCCESS && std::strcmp(name, "obs-x264") == 0) continue;  // test-only, optional
     if (code != MODULE_SUCCESS) {
       err = std::string("could not open plugin ") + name + " (code " + std::to_string(code) +
             "). Is the runtime tree complete? Expected " + bin;
@@ -374,6 +381,19 @@ bool ObsEngine::tryEncoder(const char* id, std::string& err) {
   obs_data_set_string(v, "preset", preset.c_str());
   obs_data_set_int(v, "bf", cfg_.bframes);
   if (h264) obs_data_set_string(v, "profile", "high");
+#ifdef WOLFCLIP_TEST_CPU_ENCODER
+  if (std::strcmp(id, "obs_x264") == 0) {
+    obs_data_set_string(v, "preset", "ultrafast");
+    obs_data_set_string(v, "rate_control", "CBR");
+    obs_data_set_int(v, "bitrate", 3000);
+  } else if (std::strncmp(id, "ffmpeg_", 7) == 0) {
+    // CPU test encoders: fastest preset and a low fixed bitrate so a small VM keeps up.
+    // (SVT-AV1 reads "preset" as an int; the AMF string would become preset 0, its slowest.)
+    obs_data_set_int(v, "preset", 12);
+    obs_data_set_string(v, "rate_control", "CBR");
+    obs_data_set_int(v, "bitrate", 3000);
+  }
+#endif
   venc_ = obs_video_encoder_create(id, "wolfclip_video", v, nullptr);
   obs_data_release(v);
   if (!venc_) {

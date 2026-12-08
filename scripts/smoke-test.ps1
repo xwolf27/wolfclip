@@ -113,7 +113,10 @@ elseif (-not $status.recording) {
       Write-Host ("      video: {0} {1}x{2} {3}; audio tracks: {4}; duration {5}s" -f $v[0].codec_name,
         $v[0].width, $v[0].height, $v[0].avg_frame_rate, $a.Count, [math]::Round([double]$probe.format.duration, 1))
       Check "clip has 1 video stream" ($v.Count -eq 1)
-      $wantAudio = [int][bool]$cfg.desktop_audio + [int][bool]$cfg.mic_audio
+      # Keys missing from config.json mean the default (true).
+      $desk = if ($null -eq $cfg.desktop_audio) { $true } else { [bool]$cfg.desktop_audio }
+      $mic = if ($null -eq $cfg.mic_audio) { $true } else { [bool]$cfg.mic_audio }
+      $wantAudio = [int]$desk + [int]$mic
       Check "clip has $wantAudio audio track(s)" ($a.Count -eq $wantAudio) "found $($a.Count)"
       Check "clip resolution matches status" ("$($v[0].width)x$($v[0].height)" -eq $status.resolution) `
         "clip $($v[0].width)x$($v[0].height), status $($status.resolution)"
