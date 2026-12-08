@@ -13,6 +13,7 @@
 
 // Every setting key and id below was checked against the OBS 33.0.3 source:
 //   plugins/win-capture/game-capture.c       game_capture
+//   plugins/win-capture/duplicator-monitor-capture.c  monitor_capture
 //   plugins/win-wasapi/win-wasapi.cpp        wasapi_output_capture / wasapi_input_capture /
 //                                            wasapi_process_output_capture
 //   plugins/obs-ffmpeg/texture-amf.cpp       av1/h265/h264_texture_amf
@@ -224,23 +225,69 @@ void ObsEngine::createSources() {
   // different size than the preset (e.g. 1080p game, 1440p canvas).
   scene_ = obs_scene_create("wolfclip_scene");
   gameItem_ = obs_scene_add(scene_, game_);
+
+  // Desktop: OBS monitor capture (DXGI desktop duplication or Windows
+  // Graphics Capture, chosen by OBS; GPU only, no hook). Hidden unless
+  // selected; while hidden OBS frees it completely (duplicator_capture_tick).
+  obs_data_t* ms = obs_data_create();
+  screen_ = obs_source_create("monitor_capture", "wolfclip_screen", ms, nullptr);
+  obs_data_release(ms);
+  if (screen_) {
+    screenItem_ = obs_scene_add(scene_, screen_);
+    obs_sceneitem_set_visible(screenItem_, false);
+    applyScreenSettings();
+  }
   fitGameToCanvas();
+  applyCaptureSource();
   obs_set_output_source(0, obs_scene_get_source(scene_));
 
   applyAudioSources();
 }
 
 void ObsEngine::fitGameToCanvas() {
-  if (!gameItem_) return;
   vec2 bounds;
   vec2_set(&bounds, (float)baseW_, (float)baseH_);
   vec2 pos;
   vec2_set(&pos, 0.0f, 0.0f);
-  obs_sceneitem_set_pos(gameItem_, &pos);
-  obs_sceneitem_set_alignment(gameItem_, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
-  obs_sceneitem_set_bounds_type(gameItem_, OBS_BOUNDS_SCALE_INNER);
-  obs_sceneitem_set_bounds_alignment(gameItem_, OBS_ALIGN_CENTER);
-  obs_sceneitem_set_bounds(gameItem_, &bounds);
+  for (obs_sceneitem_t* it : {gameItem_, screenItem_}) {
+    if (!it) continue;
+    obs_sceneitem_set_pos(it, &pos);
+    obs_sceneitem_set_alignment(it, OBS_ALIGN_LEFT | OBS_ALIGN_TOP);
+    obs_sceneitem_set_bounds_type(it, OBS_BOUNDS_SCALE_INNER);
+    obs_sceneitem_set_bounds_alignment(it, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_bounds(it, &bounds);
+  }
+}
+
+void ObsEngine::applyScreenSettings() {
+  if (!screen_) return;
+  // monitor_id: OBS first matches the display device id, then falls back to
+  // the GDI device name (find_monitor / enum_monitor_fallback), so the
+  // \\.\DISPLAYn name of the wanted monitor selects it.
+  std::string dev = cfg_.desktop_monitor;
+  if (dev.empty()) {
+    MONITORINFOEXA mi{};
+    mi.cbSize = sizeof(mi);
+    POINT origin{0, 0};
+    if (GetMonitorInfoA(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), &mi)) dev = mi.szDevice;
+  }
+  obs_data_t* s = obs_data_create();
+  obs_data_set_string(s, "monitor_id", dev.c_str());
+  obs_data_set_int(s, "method", 0);  // METHOD_AUTO
+  obs_data_set_bool(s, "capture_cursor", cfg_.desktop_cursor);
+  obs_data_set_bool(s, "force_sdr", false);
+  obs_source_update(screen_, s);
+  obs_data_release(s);
+}
+
+void ObsEngine::applyCaptureSource() {
+  bool desktop = cfg_.capture_source == "desktop" || (cfg_.capture_source == "auto" && !hooked_);
+  if (!screenItem_) desktop = false;
+  if (gameItem_) obs_sceneitem_set_visible(gameItem_, !desktop);
+  if (screenItem_) obs_sceneitem_set_visible(screenItem_, desktop);
+  if (desktop != showingDesktop_)
+    wlog::info("WolfClip: clips now show the %s", desktop ? "desktop" : "game");
+  showingDesktop_ = desktop;
 }
 
 void ObsEngine::applyCaptureSettings() {
@@ -357,6 +404,8 @@ void ObsEngine::shutdown() {
   }
   if (scene_) obs_scene_release(scene_);
   if (game_) obs_source_release(game_);
+  if (screen_) obs_source_release(screen_);
+  screen_ = nullptr; screenItem_ = nullptr;
   if (desktop_) obs_source_release(desktop_);
   if (mic_) obs_source_release(mic_);
   scene_ = nullptr; gameItem_ = nullptr; game_ = desktop_ = mic_ = nullptr;
@@ -781,7 +830,9 @@ void ObsEngine::tick() {
     }
   }
 
-  bool gameOk = !cfg_.record_only_when_hooked || hooked_ ||
+  if (cfg_.capture_source == "auto") applyCaptureSource();
+  // Desktop and auto always have something to record.
+  bool gameOk = cfg_.capture_source != "game" || !cfg_.record_only_when_hooked || hooked_ ||
                 (unhookedAt_ != clock::time_point{} && now - unhookedAt_ < kUnhookGrace);
   bool want = armed_ && gameOk;
   bool active = bufferActive();
@@ -842,6 +893,9 @@ std::string ObsEngine::applyConfig(const Config& next) {
 
   std::string note;
   if (captureChanged) applyCaptureSettings();
+  if (prev.desktop_monitor != next.desktop_monitor || prev.desktop_cursor != next.desktop_cursor)
+    applyScreenSettings();
+  if (prev.capture_source != next.capture_source) applyCaptureSource();
 
   if (videoChanged || encChanged) {
     bool was = bufferActive();
@@ -898,6 +952,7 @@ EngineStatus ObsEngine::status() {
     s.bufferedSeconds = (int)std::min<long long>(secs, cfg_.buffer_seconds);
   }
   std::lock_guard<std::mutex> lk2(strMu_);
+  s.view = showingDesktop_ ? "desktop" : "game";
   s.hookedExe = hookedExe_;
   s.lastClip = lastClip_;
   s.lastError = lastError_;

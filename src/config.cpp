@@ -81,6 +81,9 @@ void Config::validate() {
   if (desktop_device.empty()) desktop_device = "default";
   if (mic_device.empty()) mic_device = "default";
 
+  capture_source = lower(capture_source);
+  if (capture_source != "game" && capture_source != "desktop" && capture_source != "auto")
+    capture_source = "game";
   if (capture_mode != "window" && capture_mode != "any_fullscreen") capture_mode = "window";
   if (window_class.empty()) window_class = "grcWindow";
 
@@ -97,6 +100,7 @@ void Config::validate() {
   unsigned m, v;
   if (!parseHotkey(hotkey_clip, m, v)) hotkey_clip = "F12";
   if (!hotkey_screenshot.empty() && !parseHotkey(hotkey_screenshot, m, v)) hotkey_screenshot = "F11";
+  if (!hotkey_switch.empty() && !parseHotkey(hotkey_switch, m, v)) hotkey_switch = "Ctrl+F11";
   screenshot_format = lower(screenshot_format);
   if (screenshot_format == "jpeg") screenshot_format = "jpg";
   if (screenshot_format != "png" && screenshot_format != "jpg") screenshot_format = "png";
@@ -122,7 +126,8 @@ std::string Config::effectiveClipDir() const {
   X(desktop_audio, bool) X(desktop_device, string) X(mic_audio, bool)                    \
   X(mic_device, string) X(audio_bitrate_kbps, int) X(game_audio_only, bool)              \
   X(mixed_audio_track, bool) X(container, string) X(mp4_faststart, bool)                 \
-  X(capture_mode, string) X(window_class, string) X(capture_cursor, bool)                \
+  X(capture_source, string) X(desktop_monitor, string) X(desktop_cursor, bool) \
+  X(hotkey_switch, string) X(capture_mode, string) X(window_class, string) X(capture_cursor, bool)                \
   X(record_only_when_hooked, bool)                                                       \
   X(buffer_seconds, int) X(buffer_max_mb, int) X(clip_dir, string)                       \
   X(filename_format, string) X(post_roll_ms, int) X(merge_max_ms, int)                   \

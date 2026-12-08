@@ -39,6 +39,12 @@ struct Config {
 
   // Capture. "window" matches the GTA window class (survives alt-tab and windowed mode),
   // "any_fullscreen" hooks whatever fullscreen app is in front.
+  // What the clips show: "game" (FiveM via game_capture), "desktop" (a
+  // monitor, via Windows desktop duplication or Windows Graphics Capture, no
+  // hook) or "auto" (game while it is running, desktop otherwise).
+  std::string capture_source = "game";
+  std::string desktop_monitor;        // empty = primary, or a device name like \\.\DISPLAY2
+  bool desktop_cursor = true;
   std::string capture_mode = "window";
   std::string window_class = "grcWindow";
   bool capture_cursor = false;
@@ -61,6 +67,7 @@ struct Config {
   std::string hotkey_clip = "F12";
   std::string hotkey_toggle = "Ctrl+F10";
   std::string hotkey_screenshot = "F11";  // full canvas resolution image
+  std::string hotkey_switch = "Ctrl+F11"; // flick between FiveM and desktop
   // If another app already owns a hotkey, also watch the keyboard with a
   // low-level hook in this process (no DLL, nothing injected) until the key
   // can be registered. Never blocks the key from reaching other apps.

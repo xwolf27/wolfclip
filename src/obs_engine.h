@@ -24,6 +24,7 @@ struct EngineStatus {
   uint32_t baseW = 0, baseH = 0, outW = 0, outH = 0, fps = 0;
   int bufferSeconds = 0;      // configured length
   int bufferedSeconds = 0;    // how much is in RAM right now
+  std::string view;           // "game" | "desktop": what the clips show right now
   std::string hookedExe;
   std::string lastClip;
   std::string lastError;
@@ -72,6 +73,8 @@ private:
   void applyCaptureSettings();
   void applyAudioSources();
   void fitGameToCanvas();
+  void applyScreenSettings();
+  void applyCaptureSource();          // show game or desktop per capture_source
   bool tryEncoder(const char* id, std::string& err);
   void releaseOutputAndEncoders();
   void canvasForConfig(uint32_t& w, uint32_t& h) const;
@@ -94,6 +97,9 @@ private:
   obs_scene_t* scene_ = nullptr;
   obs_sceneitem_t* gameItem_ = nullptr;
   obs_source_t* game_ = nullptr;
+  obs_source_t* screen_ = nullptr;    // monitor_capture
+  obs_sceneitem_t* screenItem_ = nullptr;
+  bool showingDesktop_ = false;
   obs_source_t* desktop_ = nullptr;
   obs_source_t* mic_ = nullptr;
   obs_encoder_t* venc_ = nullptr;

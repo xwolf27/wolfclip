@@ -29,10 +29,11 @@ constexpr UINT_PTR kTimer = 1;
 constexpr int kHotkeyClip = 1;
 constexpr int kHotkeyToggle = 2;
 constexpr int kHotkeyShot = 3;
+constexpr int kHotkeySwitch = 4;
 constexpr UINT kTrayId = 1;
 
 enum MenuId : UINT {
-  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
+  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_SRC_GAME, ID_SRC_DESKTOP, ID_SRC_AUTO, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
 };
 
 App* g_hookApp = nullptr;  // for the low-level keyboard hook callback
@@ -258,6 +259,7 @@ void App::shutdown() {
     UnregisterHotKey(hwnd_, kHotkeyClip);
     UnregisterHotKey(hwnd_, kHotkeyToggle);
     UnregisterHotKey(hwnd_, kHotkeyShot);
+    UnregisterHotKey(hwnd_, kHotkeySwitch);
   }
   screenshot::drain(3000);
   if (llHook_) UnhookWindowsHookEx(llHook_);
@@ -318,7 +320,7 @@ void App::applyConfig(const Config& next, bool fromFile) {
   if (prev.start_with_windows != next.start_with_windows) syncAutostart(next.start_with_windows);
   if (prev.port != next.port) restartServer();
   if (prev.hotkey_clip != next.hotkey_clip || prev.hotkey_toggle != next.hotkey_toggle ||
-      prev.hotkey_screenshot != next.hotkey_screenshot ||
+      prev.hotkey_screenshot != next.hotkey_screenshot || prev.hotkey_switch != next.hotkey_switch ||
       prev.hotkey_fallback_hook != next.hotkey_fallback_hook)
     registerHotkeys();
   updateTray();
@@ -330,8 +332,9 @@ void App::registerHotkeys(bool quiet) {
   // RegisterHotKey is delivered by Windows whatever window is in front,
   // fullscreen and elevated games included. It fails only when another app
   // already owns the same combination.
-  const std::string keys[kHotkeys] = {cfg_.hotkey_clip, cfg_.hotkey_toggle, cfg_.hotkey_screenshot};
-  const int ids[kHotkeys] = {kHotkeyClip, kHotkeyToggle, kHotkeyShot};
+  const std::string keys[kHotkeys] = {cfg_.hotkey_clip, cfg_.hotkey_toggle, cfg_.hotkey_screenshot,
+                                      cfg_.hotkey_switch};
+  const int ids[kHotkeys] = {kHotkeyClip, kHotkeyToggle, kHotkeyShot, kHotkeySwitch};
   for (int i = 0; i < kHotkeys; ++i) {
     if (!quiet || !hkOk_[i]) UnregisterHotKey(hwnd_, ids[i]);
     if (quiet && hkOk_[i]) continue;
@@ -399,8 +402,8 @@ LRESULT CALLBACK App::llKeyboard(int code, WPARAM wp, LPARAM lp) {
     const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
     const bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
     const std::string keys[kHotkeys] = {a->cfg_.hotkey_clip, a->cfg_.hotkey_toggle,
-                                        a->cfg_.hotkey_screenshot};
-    const int ids[kHotkeys] = {kHotkeyClip, kHotkeyToggle, kHotkeyShot};
+                                        a->cfg_.hotkey_screenshot, a->cfg_.hotkey_switch};
+    const int ids[kHotkeys] = {kHotkeyClip, kHotkeyToggle, kHotkeyShot, kHotkeySwitch};
     for (int i = 0; i < kHotkeys; ++i) {
       if (a->hkOk_[i]) continue;
       unsigned mods, vk;
@@ -433,7 +436,7 @@ void App::manualClip(const char* source) {
 
 void App::takeScreenshot(const char* source) {
   const Config& c = cfg_;
-  if (c.record_only_when_hooked && !engine_.status().hooked) {
+  if (c.capture_source == "game" && c.record_only_when_hooked && !engine_.status().hooked) {
     if (c.sound_on_save) playCue(false);
     toast("Screenshot not saved", "Game not detected", true);
     return;
@@ -484,6 +487,16 @@ void App::restartServer() {
   }
 }
 
+bool App::showingDesktop() { return engine_.status().view == "desktop"; }
+
+void App::setCaptureSource(const std::string& src) {
+  if (cfg_.capture_source == src) return;
+  Config c = cfg_;
+  c.capture_source = src;
+  saveAndApply(c);  // applies live: only scene item visibility changes, the buffer keeps running
+  updateTray();
+}
+
 std::string App::statusLine() {
   EngineStatus s = engine_.status();
   std::string t;
@@ -496,6 +509,8 @@ std::string App::statusLine() {
   } else {
     t = s.lastError.empty() ? "Waiting for the game" : "Not recording: " + s.lastError;
   }
+  t += s.view == "desktop" ? "  |  showing: desktop" : "  |  showing: FiveM";
+  if (cfg_.capture_source == "auto") t += " (auto)";
   t += s.hooked ? "  |  game: " + s.hookedExe : "  |  game not detected";
   return t;
 }
@@ -508,14 +523,14 @@ std::string App::statusJson() {
                 "\"encoder\":\"%s\",\"codec\":\"%s\",\"encoder_fallback\":%s,"
                 "\"resolution\":\"%ux%u\",\"canvas\":\"%ux%u\",\"fps\":%u,"
                 "\"buffer_seconds\":%d,\"buffered_seconds\":%d,\"clip_pending\":%s,"
-                "\"last_clip\":\"%s\",\"error\":\"%s\",\"hotkey\":\"%s\"}",
+                "\"last_clip\":\"%s\",\"error\":\"%s\",\"hotkey\":\"%s\",\"view\":\"%s\"}",
                 s.recording ? "true" : "false", s.armed ? "true" : "false",
                 s.hooked ? "true" : "false", jsonEscape(s.hookedExe).c_str(),
                 jsonEscape(s.encoder).c_str(), s.codec.c_str(),
                 s.encoderFellBack ? "true" : "false", s.outW, s.outH, s.baseW, s.baseH, s.fps,
                 s.bufferSeconds, s.bufferedSeconds, scheduler_.pending() ? "true" : "false",
                 jsonEscape(s.lastClip).c_str(), jsonEscape(s.lastError).c_str(),
-                hkOk_[0] ? "registered" : (llHook_ ? "fallback_hook" : "unavailable"));
+                hkOk_[0] ? "registered" : (llHook_ ? "fallback_hook" : "unavailable"), s.view.c_str());
   return buf;
 }
 
@@ -603,6 +618,15 @@ void App::showMenu() {
   AppendMenuW(m, MF_STRING, ID_SHOT,
               widen("Take screenshot" + (cfg_.hotkey_screenshot.empty() ? "" : "\t" + cfg_.hotkey_screenshot)).c_str());
   AppendMenuW(m, MF_STRING, ID_PREVIEW, L"Show preview");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, ID_SRC_GAME, L"Clip FiveM");
+  AppendMenuW(m, MF_STRING, ID_SRC_DESKTOP,
+              widen("Clip desktop" + (cfg_.hotkey_switch.empty() ? "" : "\t" + cfg_.hotkey_switch)).c_str());
+  AppendMenuW(m, MF_STRING, ID_SRC_AUTO, L"Auto (FiveM when running, else desktop)");
+  const UINT src = cfg_.capture_source == "desktop" ? ID_SRC_DESKTOP
+                   : cfg_.capture_source == "auto"  ? ID_SRC_AUTO : ID_SRC_GAME;
+  CheckMenuRadioItem(m, ID_SRC_GAME, ID_SRC_AUTO, src, MF_BYCOMMAND);
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING, ID_TOGGLE,
               widen(std::string(s.armed ? "Stop recording" : "Start recording") +
                     (cfg_.hotkey_toggle.empty() ? "" : "\t" + cfg_.hotkey_toggle)).c_str());
@@ -626,6 +650,9 @@ void App::showMenu() {
     case ID_SAVE: manualClip("manual"); break;
     case ID_SHOT: takeScreenshot("tray menu"); break;
     case ID_PREVIEW: showPreviewWindow(*this); break;
+    case ID_SRC_GAME: setCaptureSource("game"); break;
+    case ID_SRC_DESKTOP: setCaptureSource("desktop"); break;
+    case ID_SRC_AUTO: setCaptureSource("auto"); break;
     case ID_TOGGLE:
       engine_.setArmed(!engine_.armed());
       wlog::info("WolfClip: recording %s (tray menu)", engine_.armed() ? "on" : "off");
@@ -714,6 +741,11 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY:
       if (wp == kHotkeyClip) manualClip("manual");
       if (wp == kHotkeyShot) takeScreenshot("hotkey");
+      if (wp == kHotkeySwitch) {
+        bool desk = showingDesktop();
+        setCaptureSource(desk ? "game" : "desktop");
+        toast("WolfClip", desk ? "Clipping FiveM" : "Clipping the desktop");
+      }
       if (wp == kHotkeyToggle) {
         engine_.setArmed(!engine_.armed());
         wlog::info("WolfClip: recording %s (hotkey %s%s)", engine_.armed() ? "on" : "off",

@@ -19,6 +19,7 @@ namespace {
 
 constexpr int ID_TOGGLE = 300;
 constexpr int ID_STATUS = 301;
+constexpr int ID_SOURCE = 302;
 constexpr UINT_PTR kStatusTimer = 7;
 constexpr int kBarH = 40;
 
@@ -27,6 +28,7 @@ HWND g_wnd = nullptr;
 HWND g_view = nullptr;   // child window that owns the swapchain
 HWND g_status = nullptr;
 HWND g_button = nullptr;
+HWND g_source = nullptr;  // flicks between FiveM and desktop
 HFONT g_font = nullptr;
 obs_display_t* g_display = nullptr;
 
@@ -78,6 +80,10 @@ HWND makeView(HWND parent) {
                          10, 10, parent, nullptr, g_app->instance(), nullptr);
 }
 
+void syncSource() {
+  SetWindowTextW(g_source, g_app->showingDesktop() ? L"Show FiveM" : L"Show desktop");
+}
+
 void syncButton() {
   SetWindowTextW(g_button, g_display ? L"Disable preview" : L"Enable preview");
   InvalidateRect(g_view, nullptr, TRUE);
@@ -88,7 +94,10 @@ void layout(HWND w) {
   GetClientRect(w, &r);
   const int bar = dpi(kBarH), pad = dpi(8), bw = dpi(130), bh = dpi(26);
   MoveWindow(g_view, 0, 0, r.right, std::max<LONG>(1, r.bottom - bar), TRUE);
-  MoveWindow(g_status, pad, r.bottom - bar + (bar - dpi(20)) / 2, std::max(10, (int)r.right - bw - 3 * pad), dpi(20), TRUE);
+  const int sw = dpi(110);
+  MoveWindow(g_status, pad, r.bottom - bar + (bar - dpi(20)) / 2,
+             std::max(10, (int)r.right - bw - sw - 4 * pad), dpi(20), TRUE);
+  MoveWindow(g_source, r.right - bw - sw - 2 * pad, r.bottom - bar + (bar - bh) / 2, sw, bh, TRUE);
   MoveWindow(g_button, r.right - bw - pad, r.bottom - bar + (bar - bh) / 2, bw, bh, TRUE);
   if (g_display) {
     RECT v;
@@ -132,6 +141,10 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                                  0, 0, 10, 10, w, (HMENU)(INT_PTR)ID_STATUS, inst, nullptr);
       g_button = CreateWindowExW(0, WC_BUTTONW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                                  0, 0, 10, 10, w, (HMENU)(INT_PTR)ID_TOGGLE, inst, nullptr);
+      g_source = CreateWindowExW(0, WC_BUTTONW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                 0, 0, 10, 10, w, (HMENU)(INT_PTR)ID_SOURCE, inst, nullptr);
+      SendMessageW(g_source, WM_SETFONT, (WPARAM)g_font, TRUE);
+      syncSource();
       SendMessageW(g_status, WM_SETFONT, (WPARAM)g_font, TRUE);
       SendMessageW(g_button, WM_SETFONT, (WPARAM)g_font, TRUE);
       layout(w);
@@ -150,9 +163,18 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_TIMER:
-      if (wp == kStatusTimer) SetWindowTextW(g_status, widen(g_app->statusLine()).c_str());
+      if (wp == kStatusTimer) {
+        SetWindowTextW(g_status, widen(g_app->statusLine()).c_str());
+        syncSource();  // follows auto mode and the hotkey
+      }
       return 0;
     case WM_COMMAND:
+      if (LOWORD(wp) == ID_SOURCE) {
+        g_app->setCaptureSource(g_app->showingDesktop() ? "game" : "desktop");
+        syncSource();
+        SetWindowTextW(g_status, widen(g_app->statusLine()).c_str());
+        return 0;
+      }
       if (LOWORD(wp) == ID_TOGGLE) {
         if (g_display) {
           // Once a swapchain has presented into a window, Windows keeps
@@ -178,7 +200,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
       KillTimer(w, kStatusTimer);
       destroyDisplay();  // before the child window and its swapchain go away
-      g_wnd = g_view = g_status = g_button = nullptr;
+      g_wnd = g_view = g_status = g_button = g_source = nullptr;
       return 0;
   }
   return DefWindowProcW(w, msg, wp, lp);

@@ -21,6 +21,8 @@ public:
   HWND hwnd() const { return hwnd_; }
   HINSTANCE instance() const { return inst_; }
   std::string statusLine();           // one line for the preview window
+  bool showingDesktop();              // what the clips show right now
+  void setCaptureSource(const std::string& src);  // "game" | "desktop" | "auto", saved
 
 private:
   static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
@@ -62,13 +64,13 @@ private:
   std::string serverError_;
   std::string lastToastedClip_;
 
-  // Hotkeys: index 0 = save clip, 1 = start/stop, 2 = screenshot.
-  static constexpr int kHotkeys = 3;
+  // Hotkeys: index 0 = save clip, 1 = start/stop, 2 = screenshot, 3 = switch source.
+  static constexpr int kHotkeys = 4;
   bool hkOk_[kHotkeys] = {};
   std::string hkWarned_[kHotkeys];    // last key string we toasted about
   HHOOK llHook_ = nullptr;
   bool llDown_[kHotkeys] = {};
-  bool allHotkeysOk() const { return hkOk_[0] && hkOk_[1] && hkOk_[2]; }
+  bool allHotkeysOk() const { return hkOk_[0] && hkOk_[1] && hkOk_[2] && hkOk_[3]; }
   int ticks_ = 0;
   std::atomic<long long> lastManualMs_{0};
 };
