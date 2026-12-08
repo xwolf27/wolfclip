@@ -1,15 +1,32 @@
 #pragma once
+// Localhost HTTP API, bound to 127.0.0.1 only.
+//   POST /clip    body {"reason":"player_kill"} (JSON, sent as text/plain or application/json)
+//   GET  /status  JSON: recording, encoder, resolution, buffer seconds, ...
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 
-// Tiny localhost HTTP server: POST /clip {"reason":"kill"} -> callback.
+namespace httplib { class Server; }
+
 class TriggerServer {
 public:
-  using Handler = std::function<void(const std::string& reason)>;
-  void start(const char* host, int port, Handler h);
+  using ClipHandler = std::function<void(const std::string& reason)>;
+  using StatusHandler = std::function<std::string()>;  // returns a JSON document
+
+  TriggerServer();
+  ~TriggerServer();
+
+  // Binds synchronously so a busy port is reported right away.
+  bool start(int port, ClipHandler onClip, StatusHandler onStatus, std::string& err);
   void stop();
+  int port() const { return port_; }
+
 private:
+  std::unique_ptr<httplib::Server> svr_;
   std::thread thread_;
-  void* server_ = nullptr;   // httplib::Server*, kept opaque to avoid header bleed
+  int port_ = 0;
 };
+
+// Sanitises a client-supplied reason into [a-z0-9_-], max 32 chars.
+std::string sanitizeReason(const std::string& in);
