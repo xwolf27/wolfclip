@@ -15,6 +15,10 @@
 #include <algorithm>
 #include <string>
 
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011  // Windows 10 2004+
+#endif
+
 namespace {
 
 constexpr int ID_TOGGLE = 300;
@@ -240,6 +244,11 @@ void showPreviewWindow(App& app) {
   g_wnd = CreateWindowExW(0, L"WolfClipPreview", L"WolfClip Preview",
                           WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                           nullptr, nullptr, app.instance(), nullptr);
+  // Leave the preview out of every screen capture (desktop duplication,
+  // Windows Graphics Capture, screenshots). Otherwise desktop mode would
+  // record the preview showing itself, an endless mirror. You still see it.
+  if (g_wnd && !SetWindowDisplayAffinity(g_wnd, WDA_EXCLUDEFROMCAPTURE))
+    wlog::warn("WolfClip: preview could not be excluded from capture (%lu)", GetLastError());
   ShowWindow(g_wnd, SW_SHOW);
   SetForegroundWindow(g_wnd);
 }

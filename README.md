@@ -140,6 +140,9 @@ keeps the window and status line. WolfClip remembers the choice (`preview_enable
 window also stops it. It cannot show over a game in exclusive fullscreen; use a second monitor or
 check your setup before playing.
 
+The preview window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so desktop mode never
+records it and there is no endless mirror. It also stays out of screenshots and Discord screen shares.
+
 ## Settings
 
 Everything is in `%APPDATA%\WolfClip\config.json`, written with defaults on first run. The settings
