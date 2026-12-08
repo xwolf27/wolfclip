@@ -32,7 +32,8 @@ add_executable(wolfclip WIN32
 )
 
 # cmake/ holds a stand-in for the generated libobs/obsconfig.h.
-target_include_directories(wolfclip PRIVATE
+# SYSTEM: warnings inside OBS and httplib headers are not ours to fix.
+target_include_directories(wolfclip SYSTEM PRIVATE
   ${CMAKE_SOURCE_DIR}/cmake
   ${OBS_SRC}/libobs
   ${CMAKE_SOURCE_DIR}/third_party
