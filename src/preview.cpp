@@ -43,12 +43,10 @@ void draw(void*, uint32_t cx, uint32_t cy) {
   gs_projection_push();
   gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
   gs_set_viewport(x, y, w, h);
-  // Copy, do not blend: an empty canvas is transparent and would otherwise
-  // vanish into the window background instead of showing as black.
-  gs_blend_state_push();
-  gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
-  obs_render_main_texture();
-  gs_blend_state_pop();
+  // Colour only, as the OBS preview does (OBSBasic::RenderMain): the plain
+  // variant blends with the canvas alpha, so an empty (transparent) canvas
+  // would vanish into the background instead of showing as black.
+  obs_render_main_texture_src_color_only();
   gs_projection_pop();
   gs_viewport_pop();
 }
@@ -73,6 +71,11 @@ void destroyDisplay() {
   obs_display_remove_draw_callback(g_display, draw, nullptr);
   obs_display_destroy(g_display);
   g_display = nullptr;
+}
+
+HWND makeView(HWND parent) {
+  return CreateWindowExW(0, L"WolfClipPreviewView", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0,
+                         10, 10, parent, nullptr, g_app->instance(), nullptr);
 }
 
 void syncButton() {
@@ -124,8 +127,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
       g_wnd = w;  // CreateWindowExW has not returned yet
       HINSTANCE inst = g_app->instance();
-      g_view = CreateWindowExW(0, L"WolfClipPreviewView", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                               0, 0, 10, 10, w, nullptr, inst, nullptr);
+      g_view = makeView(w);
       g_status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS,
                                  0, 0, 10, 10, w, (HMENU)(INT_PTR)ID_STATUS, inst, nullptr);
       g_button = CreateWindowExW(0, WC_BUTTONW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
@@ -152,8 +154,17 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_COMMAND:
       if (LOWORD(wp) == ID_TOGGLE) {
-        if (g_display) destroyDisplay();
-        else createDisplay();
+        if (g_display) {
+          // Once a swapchain has presented into a window, Windows keeps
+          // showing its last frame over GDI painting, so the "disabled"
+          // message needs a fresh child window.
+          destroyDisplay();
+          DestroyWindow(g_view);
+          g_view = makeView(w);
+          layout(w);
+        } else {
+          createDisplay();
+        }
         syncButton();
         Config c = g_app->config();
         c.preview_enabled = g_display != nullptr;
