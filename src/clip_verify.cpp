@@ -76,8 +76,8 @@ int readVint(File& f, uint64_t& value, bool& unknown, bool keepMarker) {
 }
 
 bool verifyMatroska(File& f, uint64_t size, std::string& why) {
-  uint64_t id, len;
-  bool unk;
+  uint64_t id = 0, len = 0;
+  bool unk = false;
   int n1 = readVint(f, id, unk, true);
   int n2 = n1 ? readVint(f, len, unk, false) : 0;
   if (!n1 || !n2 || id != 0x1A45DFA3) { why = "not a Matroska file"; return false; }
