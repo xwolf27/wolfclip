@@ -97,7 +97,7 @@ treats it as a failure and moves on to the next codec, so the CPU copy is never 
 - If another app already holds the key, WolfClip says so, retries every 5 s, and meanwhile watches
   the key with a low-level keyboard hook in its own process (`hotkey_fallback_hook`). Nothing is
   injected, and the key still reaches other apps.
-- The FiveM resource also adds a game key binding, "WolfClip: save clip", as a third path.
+- On a server that runs the WolfClip resource, it also adds a game key binding, "WolfClip: save clip".
 - A second save request within 1.5 s is ignored, so binding the same key in two places gives one clip.
 - `GET /status` reports `"hotkey": "registered" | "fallback_hook" | "unavailable"`.
 
@@ -186,8 +186,14 @@ rejects browser origins other than FiveM's NUI (`https://cfx-nui-*`, `nui://*`).
 
 ## FiveM resource
 
-Copy `fivem/wolfclip_trigger` into your server's `resources` folder and add `ensure wolfclip_trigger`
-to `server.cfg`. This only works on servers where you can install resources.
+Optional, and only for a server you run yourself. On other people's servers you cannot install it,
+and you should never add client-side scripts or mods there: that is what anti-cheat bans for.
+WolfClip does not need the resource. On any server, clip with the hotkey (F9), the tray menu, or
+anything on your own PC that can send `POST http://127.0.0.1:47800/clip` (Stream Deck, macro keys).
+Without the resource there are no automatic clips on kills or deaths.
+
+To use it on your own server: copy `fivem/wolfclip_trigger` into the server's `resources` folder
+and add `ensure wolfclip_trigger` to `server.cfg`.
 Edit `config.lua` to pick which events trigger a clip: `player_kill`, `npc_kill`, `death`, `command` (`/wclip`).
 Other resources can call `exports.wolfclip_trigger:clip('reason')` on the client or
 `TriggerClientEvent('wolfclip:clip', playerId, 'reason')` on the server.
@@ -336,6 +342,6 @@ These need the real PC with the RX 9070 XT and the game:
 5. NUI `fetch` from inside FiveM to `http://127.0.0.1:47800` (the server side of CORS and Private Network Access is verified by the smoke test; FiveM's actual Origin string is not).
 6. Save notifications while the game runs in exclusive fullscreen.
 7. Game-only audio (`game_audio_only`) attaching to the FiveM game process.
-8. The FiveM key binding "WolfClip: save clip" in Settings > Key Bindings > FiveM.
+8. The FiveM key binding "WolfClip: save clip" (only on a server running the resource).
 9. The keyboard fallback hook while another app holds the hotkey, and whether FiveM's anti-cheat is fine with it (it is the same kind of hook Discord push-to-talk uses).
 7. Settings dialog layout at display scaling above 100%.
