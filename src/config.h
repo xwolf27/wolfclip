@@ -72,6 +72,7 @@ struct Config {
   bool sound_on_save = true;          // short tone on save, low tone on failure (toasts hide in fullscreen)
   bool start_with_windows = false;    // HKCU Run entry
   bool arm_on_launch = true;          // start the replay buffer as soon as WolfClip starts
+  bool preview_enabled = true;        // preview window draws the canvas (off = no GPU cost)
 
   // Helpers.
   void validate();                    // clamp and normalise every field

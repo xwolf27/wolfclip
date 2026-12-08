@@ -20,6 +20,7 @@ public:
   void saveAndApply(const Config& next);
   HWND hwnd() const { return hwnd_; }
   HINSTANCE instance() const { return inst_; }
+  std::string statusLine();           // one line for the preview window
 
 private:
   static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
@@ -74,3 +75,7 @@ private:
 
 // Settings dialog (settings_dialog.cpp). Opens or focuses the single instance.
 void showSettingsDialog(App& app);
+
+// Preview window (preview.cpp). Opens or focuses the single instance.
+void showPreviewWindow(App& app);
+void closePreviewWindow();

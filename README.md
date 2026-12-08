@@ -98,8 +98,11 @@ treats it as a failure and moves on to the next codec, so the CPU copy is never 
   the key with a low-level keyboard hook in its own process (`hotkey_fallback_hook`). Nothing is
   injected, and the key still reaches other apps.
 - On a server that runs the WolfClip resource, it also adds a game key binding, "WolfClip: save clip".
-- While WolfClip holds F11 and F12, the game does not receive those keys. If a server uses one of
-  them, pick another key in Settings.
+- Windows reserves F12 for debuggers, so no app can register it as a hotkey. WolfClip watches F12
+  with its keyboard hook instead (needs `hotkey_fallback_hook`, on by default). The game still gets
+  F12; WolfClip only listens. If Steam is set to take screenshots with F12, change that in Steam.
+- Keys WolfClip registers normally (F11 by default) are not passed to the game while WolfClip runs.
+  If a server uses one of them, pick another key in Settings.
 - Screenshots copy one frame from the GPU to RAM per keypress, the same way OBS takes screenshots.
   The recording pipeline is not affected and stays on the GPU. The image is written to a `.part`
   file and renamed when complete.
@@ -113,6 +116,17 @@ to share the swapchain texture. WolfClip ships that file unmodified from the off
 and never builds or injects anything of its own. It does not read or write game memory. The FiveM
 resource uses only public natives and game events. Never replace the files in
 `core/win-capture/data`.
+
+## Preview window
+
+Tray menu > Show preview, or start WolfClip again while it runs. The window shows exactly what the
+clips contain, drawn by libobs straight from the GPU like the OBS preview (no copy to RAM), with a
+status line underneath: recording state, size, fps, encoder, buffered seconds and the hooked game.
+
+"Disable preview" stops the drawing completely (the display is destroyed, so it costs nothing) but
+keeps the window and status line. WolfClip remembers the choice (`preview_enabled`). Closing the
+window also stops it. It cannot show over a game in exclusive fullscreen; use a second monitor or
+check your setup before playing.
 
 ## Settings
 
@@ -165,6 +179,7 @@ no restart needed:
 | `start_with_windows` | `false` | adds `WolfClip` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | `arm_on_launch` | `true` | start the replay buffer as soon as WolfClip starts |
 | `hotkey_fallback_hook` | `true` | see Hotkeys above |
+| `preview_enabled` | `true` | the preview window draws the canvas; the window's "Disable preview" button sets this |
 
 Clips are named `FiveM 2026-12-08 21-14-03 player_kill.mp4` (the reason is appended for API triggers).
 Most players and Discord only play track 1, which is why it carries the mix by default. Editors such as

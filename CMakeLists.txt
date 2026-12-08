@@ -28,6 +28,7 @@ add_executable(wolfclip WIN32
   src/obs_engine.cpp
   src/clip_verify.cpp
   src/screenshot.cpp
+  src/preview.cpp
   src/clip_scheduler.cpp
   src/trigger_server.cpp
   res/wolfclip.rc

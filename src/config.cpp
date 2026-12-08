@@ -128,7 +128,7 @@ std::string Config::effectiveClipDir() const {
   X(filename_format, string) X(post_roll_ms, int) X(merge_max_ms, int)                   \
   X(hotkey_clip, string) X(hotkey_toggle, string) X(hotkey_fallback_hook, bool) X(hotkey_screenshot, string) \
   X(screenshot_format, string) X(screenshot_dir, string) X(port, int) X(notify_on_save, bool) \
-  X(sound_on_save, bool) X(start_with_windows, bool) X(arm_on_launch, bool)
+  X(sound_on_save, bool) X(start_with_windows, bool) X(arm_on_launch, bool) X(preview_enabled, bool)
 
 static void setField(obs_data_t* d, const char* k, const std::string& v) { obs_data_set_string(d, k, v.c_str()); }
 static void setField(obs_data_t* d, const char* k, int v) { obs_data_set_int(d, k, v); }

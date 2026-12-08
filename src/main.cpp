@@ -7,8 +7,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   // One instance only: two copies would fight over the hotkeys and the port.
   HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\WolfClipSingleInstance");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    MessageBoxW(nullptr, L"WolfClip is already running (see the tray).", L"WolfClip",
-                MB_ICONINFORMATION | MB_OK);
+    // Already running: launching it again opens the preview window there.
+    if (HWND other = FindWindowW(L"WolfClipTray", nullptr)) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(other, &pid);
+      AllowSetForegroundWindow(pid);
+      PostMessageW(other, WM_APP + 6, 0, 0);
+    } else {
+      MessageBoxW(nullptr, L"WolfClip is already running (see the tray).", L"WolfClip",
+                  MB_ICONINFORMATION | MB_OK);
+    }
     return 0;
   }
 

@@ -24,6 +24,7 @@ constexpr UINT WM_APP_STATE = WM_APP + 2;
 constexpr UINT WM_APP_TOAST = WM_APP + 3;
 constexpr UINT WM_APP_SAVED = WM_APP + 4;
 constexpr UINT WM_APP_SHOT = WM_APP + 5;
+constexpr UINT WM_APP_SHOW_PREVIEW = WM_APP + 6;  // sent by a second launch (main.cpp)
 constexpr UINT_PTR kTimer = 1;
 constexpr int kHotkeyClip = 1;
 constexpr int kHotkeyToggle = 2;
@@ -31,7 +32,7 @@ constexpr int kHotkeyShot = 3;
 constexpr UINT kTrayId = 1;
 
 enum MenuId : UINT {
-  ID_SAVE = 100, ID_SHOT, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
+  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
 };
 
 App* g_hookApp = nullptr;  // for the low-level keyboard hook callback
@@ -251,6 +252,7 @@ bool App::init(std::string& err) {
 }
 
 void App::shutdown() {
+  closePreviewWindow();  // its display must go before obs_shutdown
   if (hwnd_) {
     KillTimer(hwnd_, kTimer);
     UnregisterHotKey(hwnd_, kHotkeyClip);
@@ -337,6 +339,23 @@ void App::registerHotkeys(bool quiet) {
     hkOk_[i] = false;
     if (keys[i].empty() || !parseHotkey(keys[i], mods, vk)) {
       hkOk_[i] = true;  // nothing to register
+      continue;
+    }
+    // Windows reserves F12 for debuggers, so RegisterHotKey refuses it on
+    // every PC (seen on vm112). WolfClip watches F12 with the keyboard hook
+    // instead, without a warning; the game still receives the key.
+    if (vk == VK_F12) {
+      hkOk_[i] = false;
+      if (hkWarned_[i] != keys[i]) {
+        hkWarned_[i] = keys[i];
+        if (cfg_.hotkey_fallback_hook) {
+          wlog::info("WolfClip: hotkey %s uses the keyboard hook (Windows reserves F12)", keys[i].c_str());
+        } else {
+          wlog::warn("WolfClip: hotkey %s needs hotkey_fallback_hook", keys[i].c_str());
+          toast("Hotkey unavailable", keys[i] + " is reserved by Windows. Turn on hotkey_fallback_hook in "
+                "config.json or pick another key in Settings.", true);
+        }
+      }
       continue;
     }
     hkOk_[i] = RegisterHotKey(hwnd_, ids[i], mods | MOD_NOREPEAT, vk) != 0;
@@ -465,6 +484,22 @@ void App::restartServer() {
   }
 }
 
+std::string App::statusLine() {
+  EngineStatus s = engine_.status();
+  std::string t;
+  if (s.recording) {
+    t = "Recording  " + std::to_string(s.outW) + "x" + std::to_string(s.outH) + " " +
+        std::to_string(s.fps) + " fps  " + s.encoder + (s.encoderFellBack ? " (fallback)" : "") +
+        "  buffer " + std::to_string(s.bufferedSeconds) + "/" + std::to_string(s.bufferSeconds) + " s";
+  } else if (!s.armed) {
+    t = "Recording off";
+  } else {
+    t = s.lastError.empty() ? "Waiting for the game" : "Not recording: " + s.lastError;
+  }
+  t += s.hooked ? "  |  game: " + s.hookedExe : "  |  game not detected";
+  return t;
+}
+
 std::string App::statusJson() {
   EngineStatus s = engine_.status();
   char buf[1024];
@@ -567,6 +602,7 @@ void App::showMenu() {
               widen("Save clip now\t" + cfg_.hotkey_clip).c_str());
   AppendMenuW(m, MF_STRING, ID_SHOT,
               widen("Take screenshot" + (cfg_.hotkey_screenshot.empty() ? "" : "\t" + cfg_.hotkey_screenshot)).c_str());
+  AppendMenuW(m, MF_STRING, ID_PREVIEW, L"Show preview");
   AppendMenuW(m, MF_STRING, ID_TOGGLE,
               widen(std::string(s.armed ? "Stop recording" : "Start recording") +
                     (cfg_.hotkey_toggle.empty() ? "" : "\t" + cfg_.hotkey_toggle)).c_str());
@@ -589,6 +625,7 @@ void App::showMenu() {
   switch (cmd) {
     case ID_SAVE: manualClip("manual"); break;
     case ID_SHOT: takeScreenshot("tray menu"); break;
+    case ID_PREVIEW: showPreviewWindow(*this); break;
     case ID_TOGGLE:
       engine_.setArmed(!engine_.armed());
       wlog::info("WolfClip: recording %s (tray menu)", engine_.armed() ? "on" : "off");
@@ -664,6 +701,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (cfg_.notify_on_save) toast("Clip saved", fileName(*path));
       return 0;
     }
+    case WM_APP_SHOW_PREVIEW:
+      showPreviewWindow(*this);
+      return 0;
     case WM_APP_SHOT: {
       std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
       lastToastedClip_ = *path;
