@@ -80,6 +80,16 @@ endif()
 set(WOLFCLIP_DIST ${CMAKE_BINARY_DIR}/dist/$<CONFIG>)
 set_target_properties(wolfclip PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${WOLFCLIP_DIST}/bin/64bit)
 
+# WolfClip.exe at the top of the dist folder, so people find it straight away.
+# It just starts bin/64bit/wolfclip.exe. Static CRT: needs no DLLs.
+add_executable(wolfclip_launcher WIN32 src/launcher.cpp)
+target_compile_definitions(wolfclip_launcher PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+set_target_properties(wolfclip_launcher PROPERTIES
+  OUTPUT_NAME WolfClip
+  RUNTIME_OUTPUT_DIRECTORY ${WOLFCLIP_DIST}
+  MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_dependencies(wolfclip_launcher wolfclip)
+
 if(EXISTS ${OBS_RUNTIME}/bin/64bit/obs.dll)
   add_custom_command(TARGET wolfclip POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${OBS_RUNTIME} ${WOLFCLIP_DIST}
