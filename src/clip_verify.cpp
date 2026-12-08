@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <vector>
 
 namespace {
 
@@ -29,8 +31,57 @@ uint64_t be(const uint8_t* b, int n) {
   return v;
 }
 
+// Walks the sample tables inside moov. Adds up every sample size (stsz) and
+// finds the furthest chunk offset (stco/co64). ffmpeg writes mdat with size 0
+// ("to end of file") when fast start moves moov to the front, so the box
+// chain alone cannot show truncation; the index can.
+struct IndexScan {
+  uint64_t sampleBytes = 0, maxChunkOffset = 0, minChunkOffset = UINT64_MAX;
+  int tables = 0;
+  bool bad = false;
+};
+
+void scanBoxes(const uint8_t* p, uint64_t n, IndexScan& out) {
+  uint64_t pos = 0;
+  while (pos + 8 <= n && !out.bad) {
+    uint64_t len = be(p + pos, 4), hdr = 8;
+    if (len == 1) {
+      if (pos + 16 > n) { out.bad = true; return; }
+      len = be(p + pos + 8, 8);
+      hdr = 16;
+    } else if (len == 0) {
+      len = n - pos;
+    }
+    if (len < hdr || len > n - pos) { out.bad = true; return; }
+    const uint8_t* b = p + pos + hdr;
+    const uint64_t bl = len - hdr;
+    const char* t = reinterpret_cast<const char*>(p + pos + 4);
+    if (!std::memcmp(t, "trak", 4) || !std::memcmp(t, "mdia", 4) || !std::memcmp(t, "minf", 4) ||
+        !std::memcmp(t, "stbl", 4)) {
+      scanBoxes(b, bl, out);
+    } else if (!std::memcmp(t, "stsz", 4) && bl >= 12) {
+      uint64_t fixed = be(b + 4, 4), count = be(b + 8, 4);
+      if (fixed) out.sampleBytes += fixed * count;
+      else if (12 + count * 4 > bl) out.bad = true;
+      else for (uint64_t i = 0; i < count; ++i) out.sampleBytes += be(b + 12 + i * 4, 4);
+      ++out.tables;
+    } else if ((!std::memcmp(t, "stco", 4) || !std::memcmp(t, "co64", 4)) && bl >= 8) {
+      const int w = t[1] == 'o' ? 8 : 4;  // co64 vs stco
+      uint64_t count = be(b + 4, 4);
+      if (8 + count * w > bl) { out.bad = true; return; }
+      for (uint64_t i = 0; i < count; ++i) {
+        uint64_t off = be(b + 8 + i * w, w);
+        out.maxChunkOffset = std::max(out.maxChunkOffset, off);
+        out.minChunkOffset = std::min(out.minChunkOffset, off);
+      }
+    }
+    pos += len;
+  }
+}
+
 bool verifyIsoBmff(File& f, uint64_t size, std::string& why) {
   bool ftyp = false, moov = false, mdat = false;
+  uint64_t moovPos = 0, moovLen = 0, mdatData = 0, mdatEnd = 0;
   uint64_t pos = 0;
   while (pos < size) {
     uint8_t h[16];
@@ -46,13 +97,29 @@ bool verifyIsoBmff(File& f, uint64_t size, std::string& why) {
     }
     if (len < hdr || len > size - pos) { why = "a box runs past the end of the file (truncated)"; return false; }
     if (!std::memcmp(h + 4, "ftyp", 4)) ftyp = true;
-    if (!std::memcmp(h + 4, "moov", 4)) moov = true;
-    if (!std::memcmp(h + 4, "mdat", 4)) mdat = true;
+    if (!std::memcmp(h + 4, "moov", 4)) { moov = true; moovPos = pos + hdr; moovLen = len - hdr; }
+    if (!std::memcmp(h + 4, "mdat", 4)) { mdat = true; mdatData = pos + hdr; mdatEnd = pos + len; }
     pos += len;
   }
   if (!ftyp) { why = "no ftyp box"; return false; }
   if (!moov) { why = "no moov index (the muxer did not finish)"; return false; }
   if (!mdat) { why = "no media data"; return false; }
+
+  if (moovLen > (64ull << 20)) { why = "index is implausibly large"; return false; }
+  std::vector<uint8_t> idx((size_t)moovLen);
+  if (!f.seek(moovPos) || !f.read(idx.data(), idx.size())) { why = "index cannot be read"; return false; }
+  IndexScan sc;
+  scanBoxes(idx.data(), idx.size(), sc);
+  if (sc.bad) { why = "index is malformed"; return false; }
+  if (!sc.tables || !sc.sampleBytes) { why = "index lists no samples"; return false; }
+  if (sc.minChunkOffset < mdatData || sc.maxChunkOffset >= mdatEnd) {
+    why = "index points past the media data (truncated)";
+    return false;
+  }
+  if (sc.sampleBytes > mdatEnd - mdatData) {
+    why = "media data is shorter than the index says (truncated)";
+    return false;
+  }
   return true;
 }
 
