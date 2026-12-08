@@ -655,46 +655,86 @@ void App::postToast(const std::string& title, const std::string& text, bool erro
   PostMessageW(hwnd_, WM_APP_TOAST, 0, (LPARAM) new ToastMsg{title, text, error});
 }
 
+// Let the tray menu follow the Windows dark/light setting. uxtheme exports
+// SetPreferredAppMode (ordinal 135) and FlushMenuThemes (136) on Windows 10
+// 1903 and later; on older builds nothing changes and the menu stays light.
+static void allowDarkMenus() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!ux) return;
+  using SetMode = int(WINAPI*)(int);
+  using Flush = void(WINAPI*)();
+  auto setMode = (SetMode)(void*)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+  auto flush = (Flush)(void*)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+  if (setMode) setMode(1 /* AllowDark */);
+  if (flush) flush();
+}
+
 void App::showMenu() {
   EngineStatus s = engine_.status();
+  allowDarkMenus();
+  auto withKey = [](const std::string& label, const std::string& key) {
+    return widen(key.empty() ? label : label + "\t" + key);
+  };
+  const std::string where = cfg_.capture_source == "desktop" ? "Desktop"
+                            : cfg_.capture_source == "auto"  ? "Auto" : "FiveM";
+  const std::string length = cfg_.buffer_seconds % 60 == 0 && cfg_.buffer_seconds >= 120
+                                 ? std::to_string(cfg_.buffer_seconds / 60) + " min"
+                                 : std::to_string(cfg_.buffer_seconds) + " s";
+
   HMENU m = CreatePopupMenu();
-  std::string head = s.recording ? "Recording " + s.codec + " " + std::to_string(s.outW) + "x" +
-                                       std::to_string(s.outH) + "@" + std::to_string(s.fps)
-                     : !s.armed ? "Stopped"
+  // Status line, e.g. "Recording FiveM  ·  1440p 60 fps".
+  std::string head = s.recording ? "Recording " + where + "  \xC2\xB7  " + std::to_string(s.outH) + "p " +
+                                       std::to_string(s.fps) + " fps"
+                     : !s.armed ? "Recording is off"
                      : "Waiting for the game";
   AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(head).c_str());
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING | (s.recording ? 0 : MF_GRAYED), ID_SAVE,
-              widen("Save clip now\t" + cfg_.hotkey_clip).c_str());
-  AppendMenuW(m, MF_STRING, ID_SHOT,
-              widen("Take screenshot" + (cfg_.hotkey_screenshot.empty() ? "" : "\t" + cfg_.hotkey_screenshot)).c_str());
-  AppendMenuW(m, MF_STRING, ID_PREVIEW, L"Show preview");
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING, ID_SRC_GAME, L"Clip FiveM");
-  AppendMenuW(m, MF_STRING, ID_SRC_DESKTOP,
-              widen("Clip desktop" + (cfg_.hotkey_switch.empty() ? "" : "\t" + cfg_.hotkey_switch)).c_str());
-  AppendMenuW(m, MF_STRING, ID_SRC_AUTO, L"Auto (FiveM when running, else desktop)");
-  const UINT src = cfg_.capture_source == "desktop" ? ID_SRC_DESKTOP
-                   : cfg_.capture_source == "auto"  ? ID_SRC_AUTO : ID_SRC_GAME;
-  CheckMenuRadioItem(m, ID_SRC_GAME, ID_SRC_AUTO, src, MF_BYCOMMAND);
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING, ID_TOGGLE,
-              widen(std::string(s.armed ? "Stop recording" : "Start recording") +
-                    (cfg_.hotkey_toggle.empty() ? "" : "\t" + cfg_.hotkey_toggle)).c_str());
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING | (lastToastedClip_.empty() ? MF_GRAYED : 0), ID_COPY_LAST,
-              L"Copy last clip (paste with Ctrl+V)");
+              withKey("Save clip (last " + length + ")", cfg_.hotkey_clip).c_str());
+  AppendMenuW(m, MF_STRING, ID_SHOT, withKey("Take screenshot", cfg_.hotkey_screenshot).c_str());
+  AppendMenuW(m, MF_STRING | (lastToastedClip_.empty() ? MF_GRAYED : 0), ID_COPY_LAST, L"Copy last clip");
   AppendMenuW(m, MF_STRING, ID_OPEN_CLIPS, L"Open clips folder");
-  AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings...");
-  AppendMenuW(m, MF_STRING, ID_OPEN_CONFIG, L"Edit config.json");
-  AppendMenuW(m, MF_STRING, ID_OPEN_LOGS, L"Open log folder");
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit");
+
+  HMENU src = CreatePopupMenu();
+  AppendMenuW(src, MF_STRING, ID_SRC_GAME, L"FiveM");
+  AppendMenuW(src, MF_STRING, ID_SRC_DESKTOP, L"Desktop");
+  AppendMenuW(src, MF_STRING, ID_SRC_AUTO, L"Auto (FiveM when running)");
+  CheckMenuRadioItem(src, ID_SRC_GAME, ID_SRC_AUTO,
+                     where == "Desktop" ? ID_SRC_DESKTOP : where == "Auto" ? ID_SRC_AUTO : ID_SRC_GAME,
+                     MF_BYCOMMAND);
+  AppendMenuW(m, MF_POPUP, (UINT_PTR)src, widen("Record: " + where).c_str());
+  AppendMenuW(m, MF_STRING, ID_TOGGLE,
+              withKey(s.armed ? "Stop recording" : "Start recording", cfg_.hotkey_toggle).c_str());
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+  AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings");
+  HMENU more = CreatePopupMenu();
+  AppendMenuW(more, MF_STRING, ID_PREVIEW, L"Show preview");
+  AppendMenuW(more, MF_STRING, ID_OPEN_CONFIG, L"Edit config.json");
+  AppendMenuW(more, MF_STRING, ID_OPEN_LOGS, L"Open log folder");
+  AppendMenuW(m, MF_POPUP, (UINT_PTR)more, L"More");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit WolfClip");
+  SetMenuDefaultItem(m, ID_SAVE, FALSE);
 
   POINT pt;
   GetCursorPos(&pt);
+  // Open the menu next to the taskbar instead of over it: upward from a
+  // bottom taskbar, downward from a top one.
+  UINT align = TPM_LEFTALIGN | TPM_BOTTOMALIGN;
+  MONITORINFO mi{sizeof(mi)};
+  if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
+    if (pt.y >= mi.rcWork.bottom) pt.y = mi.rcWork.bottom;
+    else if (pt.y < mi.rcWork.top) { pt.y = mi.rcWork.top; align = TPM_LEFTALIGN | TPM_TOPALIGN; }
+    if (pt.x >= mi.rcWork.right) pt.x = mi.rcWork.right;
+    else if (pt.x < mi.rcWork.left) pt.x = mi.rcWork.left;
+  }
   SetForegroundWindow(hwnd_);
-  UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0,
+  UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | align, pt.x, pt.y, 0,
                             hwnd_, nullptr);
   DestroyMenu(m);
   PostMessageW(hwnd_, WM_NULL, 0, 0);

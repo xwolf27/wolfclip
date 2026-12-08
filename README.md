@@ -135,7 +135,7 @@ everything on that monitor is recorded, including Discord or browser windows.
 
 ## Preview window
 
-Tray menu > Show preview, or start WolfClip again while it runs. The window shows exactly what the
+Tray menu > More > Show preview, or start WolfClip again while it runs. The window shows exactly what the
 clips contain, drawn by libobs straight from the GPU like the OBS preview (no copy to RAM), with a
 status line underneath: recording state, size, fps, encoder, buffered seconds and the hooked game.
 

@@ -50,7 +50,7 @@ else()
   # MinGW links straight against the DLL (used for cross-compile checks).
   target_link_libraries(wolfclip PRIVATE ${OBS_RUNTIME}/bin/64bit/obs.dll)
 endif()
-target_link_libraries(wolfclip PRIVATE ws2_32 comctl32 shell32 ole32 uuid crypt32 winmm advapi32 windowscodecs)
+target_link_libraries(wolfclip PRIVATE ws2_32 comctl32 shell32 ole32 uuid crypt32 winmm advapi32 windowscodecs dwmapi gdiplus)
 
 # Test builds for machines without an AMD GPU (VMs): adds CPU encoders at the
 # end of the fallback chain so the save path can be exercised. Never ship this.
