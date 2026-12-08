@@ -1,80 +1,272 @@
 # WolfClip
 
-Lightweight replay-buffer clipper for FiveM, built on libobs (OBS's core library).
-Captures the game on the GPU, encodes with AMD AMF (AV1/HEVC), keeps the last N seconds
-of encoded packets in RAM, and writes an MP4 on a hotkey or an HTTP trigger. No re-encode on save.
+Lightweight replay-buffer clipper for FiveM on Windows 11, built on libobs (the core of OBS Studio 33.0.3).
+It captures the game on the GPU, encodes with AMD AMF (AV1, falling back to HEVC and then H.264),
+keeps the last N seconds of encoded packets in RAM and writes an MP4 on a hotkey, an HTTP call or a
+FiveM event. Saving remuxes the buffered packets. Nothing is re-encoded.
 
-## Layout
+## Build and run
 
-```
-wolfclip/
-  CMakeLists.txt
-  README.md
-  scripts/
-    fetch-obs.ps1          # downloads OBS release binaries (libobs.dll, plugins, data)
-  third_party/
-    obs/                   # OBS source headers + import lib (libobs.lib) go here
-    httplib.h              # cpp-httplib single header (localhost trigger API)
-  src/
-    main.cpp               # entry point, hotkey loop, wiring
-    config.h               # all tunables in one place
-    obs_engine.h/.cpp      # libobs startup, sources, encoders, replay buffer
-    trigger_server.h/.cpp  # 127.0.0.1:47800  POST /clip  -> save replay
-  fivem/
-    wolfclip_trigger/      # drop into your server's resources folder
-      fxmanifest.lua
-      client.lua           # listens for kills/downs, pings NUI
-      html/index.html      # NUI page that POSTs to the local app
+Needs Windows 11, Visual Studio 2022 with the "Desktop development with C++" workload, CMake 3.24+, Git.
+
+```powershell
+git clone <this repo> wolfclip
+cd wolfclip
+powershell -ExecutionPolicy Bypass -File scripts\fetch-obs.ps1
+cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+build\dist\Release\bin\64bit\wolfclip.exe
 ```
 
-## Build (Windows, VS 2022)
+`fetch-obs.ps1` takes about 2 minutes. It:
 
-1. Run `scripts/fetch-obs.ps1`. It pulls an OBS release, copies the runtime
-   (`bin/64bit`, `obs-plugins/64bit`, `data`) next to the exe output, and clones the
-   matching OBS source tag for headers.
-2. Generate `libobs.lib` from `obs.dll` if the release does not ship one
-   (script does this with `dumpbin` + `lib`), or build libobs from source.
-3. Drop `httplib.h` from github.com/yhirose/cpp-httplib into `third_party/`.
-4. `cmake -B build -G "Visual Studio 17 2022" -A x64` then `cmake --build build --config Release`.
+1. Finds the latest stable OBS release (or `-Version 33.0.3`), downloads the Windows x64 zip and checks its SHA-256 against GitHub.
+2. Copies only the parts WolfClip loads into `third_party/obs/runtime` (about 53 MB).
+3. Clones the OBS source at the same tag into `third_party/obs/src` for headers.
+4. Builds `third_party/obs/lib/obs.lib` from `obs.dll` with `dumpbin` and `lib` (found through `vswhere`).
+5. Downloads cpp-httplib v0.70.0 into `third_party/httplib.h`.
 
-Runtime folder must look like OBS's own install (libobs resolves plugins and data
-relative to the exe):
+Run it again with `-Force` after an OBS update. The build copies the runtime next to the exe, so
+`build\dist\Release` is a self-contained folder you can move anywhere.
+
+A tray icon appears. Its colour shows the state:
+
+| Colour | Meaning |
+|--------|---------|
+| Grey   | Recording switched off |
+| Amber  | Waiting for the game window |
+| Green  | Buffer running |
+| Blue   | Buffer running on a fallback codec |
+| Red    | Error (hover for the reason; the log has details) |
+
+Right-click for: save clip, start/stop, clips folder, settings, config.json, log folder, exit.
+
+## Runtime layout
+
+OBS 33 changed its packaging: plugins now live in `core/<plugin>/`, not `obs-plugins/64bit`.
+libobs finds `data/libobs` relative to the exe, so the exe must sit in `bin/64bit`:
 
 ```
-build/Release/
-  bin/64bit/wolfclip.exe, obs.dll, libobs-d3d11.dll, ...
-  obs-plugins/64bit/win-capture.dll, win-wasapi.dll, obs-ffmpeg.dll, ...
-  data/libobs/..., data/obs-plugins/...
+build/dist/Release/
+  bin/64bit/   wolfclip.exe, obs.dll, libobs-d3d11.dll, libobs-winrt.dll, av*/sw* ffmpeg DLLs,
+               obs-ffmpeg-mux.exe (does the remux on save), obs-amf-test.exe (AMF capability probe)
+  core/win-capture/   win-capture.dll + data/ (OBS's signed graphics-hook64.dll, inject-helper64.exe)
+  core/win-wasapi/    win-wasapi.dll
+  core/obs-ffmpeg/    obs-ffmpeg.dll (AMF encoders, AAC, replay_buffer)
+  data/libobs/        shaders
 ```
+
+Only those three plugins are loaded, by explicit path. `obs-outputs` is not needed: `replay_buffer` lives in `obs-ffmpeg`.
 
 ## Pipeline
 
-| Stage   | What                                   | Where it runs        |
-|---------|----------------------------------------|----------------------|
-| Capture | `game_capture` (hooked, lowest cost)   | GPU                  |
-| Convert | RGB to NV12 (`gpu_conversion = true`)  | GPU shader           |
-| Encode  | `av1_texture_amf` / `h265_texture_amf` | AMF encoder block    |
-| Buffer  | `replay_buffer` output, RAM ring       | CPU, negligible      |
-| Audio   | WASAPI desktop + mic, AAC              | CPU, negligible      |
+| Stage   | What                                          | Where           |
+|---------|-----------------------------------------------|-----------------|
+| Capture | `game_capture`, shared texture (no shmem)     | GPU             |
+| Compose | one scene; game scaled to fit the canvas      | GPU             |
+| Convert | RGB to NV12, `gpu_conversion = true`          | GPU shader      |
+| Scale   | optional output scale (bicubic)               | GPU shader      |
+| Encode  | `av1_texture_amf` / `h265_texture_amf` / `h264_texture_amf` | AMF encode block |
+| Buffer  | `replay_buffer` output, packets in RAM        | CPU, negligible |
+| Audio   | WASAPI desktop (track 1) + mic (track 2), AAC | CPU, negligible |
+| Save    | `obs-ffmpeg-mux.exe` remuxes packets to MP4   | CPU, about 1 s  |
 
-Game capture hooks the game's swapchain, which FiveM allows (it's how OBS works with it).
-Do NOT add anything that reads FiveM/GTA memory: anti-cheat will ban.
+Frames never leave the GPU. AMF has a hidden fallback: if the texture path fails, it quietly
+switches to a CPU-copy encoder and only says so in the log. WolfClip watches the log for that,
+treats it as a failure and moves on to the next codec, so the CPU copy is never used.
 
-## Resolution
+## Anti-cheat
 
-Presets in `src/config.h`: 2560x1440 (default) or 1920x1080. Run FiveM at the same
-resolution as `kRes` so capture needs no scaling. `kOut` can be set lower (e.g. record a
-1440p game to 1080p clips) and the GPU handles the downscale.
+`game_capture` works the way OBS does: it loads OBS's own signed `graphics-hook64.dll` into the game
+to share the swapchain texture. WolfClip ships that file unmodified from the official release zip
+and never builds or injects anything of its own. It does not read or write game memory. The FiveM
+resource uses only public natives and game events. Never replace the files in
+`core/win-capture/data`.
 
-## Triggers
+## Settings
 
-* Hotkey: F9 saves a clip (in `main.cpp`).
-* HTTP: `POST http://127.0.0.1:47800/clip` with optional JSON `{"reason":"kill"}`.
-* FiveM resource: only works on servers where you can install it (your own).
+Everything is in `%APPDATA%\WolfClip\config.json`, written with defaults on first run. The settings
+dialog covers the common fields; edit the file for the rest. Changes are picked up within a second,
+no restart needed:
 
-## Roadmap
+| Change | Effect |
+|--------|--------|
+| clip folder, post-roll, merge window, hotkeys, port, notifications | applied live |
+| capture mode, window class, audio devices | applied live (`obs_source_update`) |
+| codec, rate control, CQP, bitrate, preset, keyframe interval, audio tracks, buffer length | buffer restarts; buffered footage is dropped |
+| resolution, output scale, fps | buffer stops, video resets, buffer restarts |
+| adapter | needs an app restart |
 
-1. MVP: hotkey clip, AV1, 60s buffer.
-2. Trigger API + FiveM resource; pre/post roll (wait N seconds after event before saving).
-3. Tray UI, settings file, clip browser.
-4. Optional: replace libobs with own D3D11 + AMF SDK pipeline once you know exactly what you need.
+| Key | Default | Notes |
+|-----|---------|-------|
+| `resolution` | `1440p` | `1440p`, `1080p`, or `auto` (match the game window; resets video when the game size changes) |
+| `output_scale` | `100` | 100, 75, 67 (1440p to 960p), 50 |
+| `fps` | `60` | 60 or 120 |
+| `codec` | `av1` | `av1`, `hevc`, `h264`. Falls back AV1 > HEVC > H.264 and says so in a notification |
+| `rate_control` | `CQP` | `CQP`, `VBR`, `CBR` |
+| `cqp` | `22` | lower is better quality and bigger files |
+| `bitrate_kbps` | `40000` | VBR/CBR only |
+| `amf_preset` | `quality` | `quality`, `balanced`, `speed`, `highQuality` (AV1 only) |
+| `keyint_sec` | `1` | |
+| `bframes` | `0` | |
+| `skip_encoders` | empty | comma list of encoder ids to treat as unavailable; for testing the fallback |
+| `buffer_seconds` | `60` | |
+| `buffer_max_mb` | `4096` | safety cap on buffer RAM |
+| `clip_dir` | empty | empty means `%USERPROFILE%\Videos\WolfClip` |
+| `post_roll_ms` | `4000` | event triggers keep recording this long before saving |
+| `merge_max_ms` | `20000` | a burst of triggers becomes one clip, extended at most this far past the first |
+| `hotkey_clip` | `F9` | saves right away (no post-roll) |
+| `hotkey_toggle` | `Ctrl+F10` | start/stop recording |
+| `port` | `47800` | bound to 127.0.0.1 only |
+| `capture_mode` | `window` | `window` matches `window_class` (GTA's `grcWindow`); `any_fullscreen` hooks whatever is fullscreen |
+| `record_only_when_hooked` | `true` | no encoding while the game is not running |
+| `desktop_audio`, `mic_audio` | `true` | track 1 and track 2 |
+
+Clips are named `FiveM 2026-12-08 21-14-03 player_kill.mp4` (the reason is appended for API triggers).
+Most players only play track 1 (desktop). Editors such as DaVinci Resolve or Premiere show both tracks.
+
+## HTTP API
+
+```powershell
+curl.exe -X POST http://127.0.0.1:47800/clip -d "{\"reason\":\"test\"}"
+curl.exe http://127.0.0.1:47800/status
+```
+
+`GET /status` example:
+
+```json
+{"recording":true,"armed":true,"hooked":true,"game":"FiveM_b3258_GTAProcess.exe",
+ "encoder":"av1_texture_amf","codec":"av1","encoder_fallback":false,
+ "resolution":"2560x1440","canvas":"2560x1440","fps":60,
+ "buffer_seconds":60,"buffered_seconds":60,"clip_pending":false,
+ "last_clip":"C:/Users/you/Videos/WolfClip/FiveM 2026-12-08 21-14-03 player_kill.mp4","error":""}
+```
+
+Safety: the server binds to 127.0.0.1 only, checks the `Host` header (blocks DNS rebinding) and
+rejects browser origins other than FiveM's NUI (`https://cfx-nui-*`, `nui://*`). Requests with no
+`Origin` header (curl, scripts) are allowed.
+
+## FiveM resource
+
+Copy `fivem/wolfclip_trigger` into your server's `resources` folder and add `ensure wolfclip_trigger`
+to `server.cfg`. This only works on servers where you can install resources.
+Edit `config.lua` to pick which events trigger a clip: `player_kill`, `npc_kill`, `death`, `command` (`/wclip`).
+Other resources can call `exports.wolfclip_trigger:clip('reason')` on the client or
+`TriggerClientEvent('wolfclip:clip', playerId, 'reason')` on the server.
+
+## Robustness
+
+| Situation | Behaviour |
+|-----------|-----------|
+| Game not running | game_capture keeps looking for a `grcWindow` window. The buffer starts when it hooks (amber to green) |
+| Game closes or restarts | Buffer keeps running for 15 s, then stops; it starts again on the next hook |
+| Game resolution changes | Scene scales the capture into the canvas. With `resolution: auto` the canvas follows the game after 3 stable seconds |
+| Encoder unavailable | AV1 > HEVC > H.264, with a notification and a blue icon. If none start, the icon turns red and it retries every 20 s |
+| Clip folder missing | Created on save. If it cannot be created, a notification says so |
+| Disk full | Checked before saving (estimated clip size + 256 MB). Write errors and a 30 s save timeout also raise a notification |
+| Hotkey taken by another app | Notification; pick another in Settings |
+| Port in use | Notification; the app keeps running without the API |
+| Explorer restarts | Tray icon is re-added |
+
+Logs: `%APPDATA%\WolfClip\logs\` (the last 10 runs), including all libobs output at info level and above.
+
+## Performance
+
+Measured numbers go here after the in-game test (see "Test plan", step 3).
+
+| Config | FPS off | FPS on | Loss | WolfClip CPU | RAM after 60 s | 60 s clip size |
+|--------|---------|--------|------|--------------|----------------|----------------|
+| AV1 CQP 22, quality, 1440p60 | | | | | | |
+| AV1 CQP 22, balanced, 1440p60 | | | | | | |
+| AV1 CQP 22, speed, 1440p60 | | | | | | |
+
+Buffer RAM is roughly the size of a full-length clip (bitrate x buffer seconds), plus about 150 MB
+for libobs. Expect 200 to 500 MB at 1440p60 AV1 CQP 22 for 60 s; the test confirms it.
+
+Running WolfClip as administrator lets libobs raise its GPU scheduling priority, which helps
+capture stay smooth when the game uses 100% of the GPU. Check the log for `D3D11 GPU priority setup success`.
+
+## Test plan
+
+Do these in order. Send back the numbered items under "Report".
+
+### 1. Build and launch
+
+1. Run the build commands above.
+2. Start `wolfclip.exe`. A grey or amber dot appears in the tray.
+3. Open the log folder from the tray menu.
+
+Report: any build errors (copy the first one), and these lines from the newest log:
+`libobs`, `video 2560x1440`, `D3D11`, `adapter`, and any line containing `AMF` or `amf`.
+
+### 2. First clip (no game)
+
+1. Set `"record_only_when_hooked": false` in config.json and save. The dot turns green within a few seconds.
+2. Play a YouTube video with sound and talk into the mic for 70 seconds.
+3. Press F9. A "Clip saved" notification appears.
+4. Open the clip in VLC: Audio > Audio Track should list 2 tracks.
+5. Set `record_only_when_hooked` back to `true`.
+
+Report: the clip's length, resolution and codec (VLC: Tools > Codec Information), whether both
+audio tracks play, and the `WolfClip: replay buffer running with ...` log line.
+
+### 3. In-game recording and performance
+
+1. Start FiveM at 2560x1440 borderless. The dot turns green within about 5 seconds.
+2. Go somewhere GPU-heavy and stand still, facing a fixed direction (for example Legion Square at night, max settings, FPS uncapped, no VSync).
+3. Close WolfClip. Record 60 s of FPS with the AMD Adrenalin overlay or CapFrameX: average and 1% low.
+4. Start WolfClip, wait for green and 60 more seconds, then record 60 s of FPS again.
+5. While it runs, in PowerShell:
+
+   ```powershell
+   $c = Get-Counter '\Process(wolfclip)\% Processor Time' -SampleInterval 1 -MaxSamples 30
+   ($c.CounterSamples.CookedValue | Measure-Object -Average).Average / $env:NUMBER_OF_PROCESSORS
+   (Get-Process wolfclip).PrivateMemorySize64 / 1MB
+   ```
+
+6. Press F9 and note the clip's file size.
+7. Repeat steps 4 to 6 with `"amf_preset": "balanced"` and then `"speed"` (edit config.json; it reloads by itself).
+
+Report: per preset, FPS average and 1% low (off vs on), CPU % from step 5, MB from step 5, clip size in MB.
+Also: does the clip look sharp in fast motion? Any stutter in the clip?
+
+### 4. Triggers
+
+1. With the game running: `curl.exe -X POST http://127.0.0.1:47800/clip -d "{\"reason\":\"api\"}"`. A clip saves about 4 s later.
+2. Run that command 3 times within 2 seconds. Exactly one clip saves.
+3. `curl.exe http://127.0.0.1:47800/status`.
+
+Report: number of clips from step 2, and the `/status` output.
+
+### 5. FiveM resource
+
+1. Install the resource (see above). In `config.lua` set `Config.Debug = true`.
+2. Join the server, press F8, type `wclip`. A clip should save.
+3. Kill an NPC or a player. In the F8 console find the `CEventNetworkEntityDamage` line printed for that kill.
+4. Die once.
+
+Report: did `/wclip` save a clip; the full debug line for a kill and for a non-fatal hit (so the fatal index can be confirmed);
+whether kill and death clips saved; any NUI or CORS errors in the F8 console.
+
+### 6. Robustness
+
+1. Quit FiveM while WolfClip runs. About 15 s later the dot turns amber. Start FiveM again: green.
+2. With `"resolution": "auto"`, switch the game to 1920x1080. Within about 5 s `/status` shows `1920x1080`.
+3. Set `"skip_encoders": "av1_texture_amf"` in config.json. A "Encoder fallback" notification appears and the dot turns blue; `/status` shows `h265_texture_amf`. Then set it to `"av1_texture_amf,h265_texture_amf,h264_texture_amf"`: the dot turns red. Set it back to `""`.
+4. Set `clip_dir` to a folder that does not exist, press F9: the folder is created.
+
+Report: anything that did not behave as described.
+
+## Still unverified
+
+Everything below needs a Windows machine with the game. Nothing here could run on the build host (macOS).
+
+1. MSVC build. The code compiles and links warning-free with MinGW GCC 16 (`-Wall -Wextra`) against the real OBS 33.0.3 `obs.dll`, but MSVC has not compiled it.
+2. The `obs.lib` step of `fetch-obs.ps1` (vswhere, dumpbin, lib). Every other step was run and works.
+3. libobs start, plugin loading and the AMF AV1 texture path on the RX 9070 XT.
+4. game_capture hooking FiveM by the `grcWindow` window class. The class name comes from common GTA V knowledge, not from a test.
+5. All performance and RAM numbers.
+6. The CEventNetworkEntityDamage fatal argument index (6) on the current game build.
+7. NUI `fetch` from `https://cfx-nui-wolfclip_trigger` to `http://127.0.0.1:47800` (Chromium private network rules), and the exact Origin string FiveM sends.
+8. Save notifications while the game runs in exclusive fullscreen (Windows may hold them back; borderless is fine).
+9. Settings dialog layout at display scaling above 100%.

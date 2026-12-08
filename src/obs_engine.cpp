@@ -343,6 +343,10 @@ bool ObsEngine::startBuffer(std::string& err) {
 bool ObsEngine::tryEncoder(const char* id, std::string& err) {
   // texture-amf only registers the codecs obs-amf-test.exe reported as
   // supported, so an unregistered id means this GPU/driver cannot do it.
+  if (("," + cfg_.skip_encoders + ",").find(std::string(",") + id + ",") != std::string::npos) {
+    err = "skipped by skip_encoders in config.json";
+    return false;
+  }
   if (!obs_get_encoder_codec(id)) {
     err = "not registered (no AMF support for this codec on this GPU/driver)";
     return false;
@@ -630,7 +634,7 @@ std::string ObsEngine::applyConfig(const Config& next) {
   bool encChanged = prev.codec != next.codec || prev.rate_control != next.rate_control ||
                     prev.cqp != next.cqp || prev.bitrate_kbps != next.bitrate_kbps ||
                     prev.keyint_sec != next.keyint_sec || prev.amf_preset != next.amf_preset ||
-                    prev.bframes != next.bframes || prev.desktop_audio != next.desktop_audio ||
+                    prev.bframes != next.bframes || prev.skip_encoders != next.skip_encoders || prev.desktop_audio != next.desktop_audio ||
                     prev.mic_audio != next.mic_audio ||
                     prev.audio_bitrate_kbps != next.audio_bitrate_kbps ||
                     prev.buffer_seconds != next.buffer_seconds ||

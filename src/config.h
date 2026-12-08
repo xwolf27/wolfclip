@@ -20,6 +20,9 @@ struct Config {
   int keyint_sec = 1;                 // short GOP = clip starts close to the requested time
   std::string amf_preset = "quality"; // "quality" | "balanced" | "speed" (AV1 also "highQuality")
   int bframes = 0;                    // 0 keeps AMF latency and VRAM use lowest
+  // Comma list of encoder ids to treat as unavailable, e.g. "av1_texture_amf".
+  // Only for testing the fallback chain.
+  std::string skip_encoders;
 
   // Audio. Track 1 = desktop, track 2 = mic.
   bool desktop_audio = true;

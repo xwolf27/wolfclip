@@ -108,7 +108,7 @@ std::string Config::effectiveClipDir() const {
 #define FIELDS(X)                                                                        \
   X(resolution, string) X(output_scale, int) X(fps, int) X(adapter, int)                 \
   X(codec, string) X(rate_control, string) X(cqp, int) X(bitrate_kbps, int)              \
-  X(keyint_sec, int) X(amf_preset, string) X(bframes, int)                               \
+  X(keyint_sec, int) X(amf_preset, string) X(bframes, int) X(skip_encoders, string)     \
   X(desktop_audio, bool) X(desktop_device, string) X(mic_audio, bool)                    \
   X(mic_device, string) X(audio_bitrate_kbps, int)                                       \
   X(capture_mode, string) X(window_class, string) X(capture_cursor, bool)                \
