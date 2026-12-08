@@ -232,11 +232,16 @@ Also: does the clip look sharp in fast motion? Any stutter in the clip?
 
 ### 4. Triggers
 
-1. With the game running: `curl.exe -X POST http://127.0.0.1:47800/clip -d "{\"reason\":\"api\"}"`. A clip saves about 4 s later.
-2. Run that command 3 times within 2 seconds. Exactly one clip saves.
-3. `curl.exe http://127.0.0.1:47800/status`.
+1. With the game running (green dot), from the repo folder:
 
-Report: number of clips from step 2, and the `/status` output.
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
+   ```
+
+   It checks the API and its security rules, fires 3 triggers in a row and expects exactly one clip,
+   then (if `ffprobe` is on PATH, `winget install Gyan.FFmpeg`) checks the clip's codec, resolution and audio tracks.
+
+Report: the full output.
 
 ### 5. FiveM resource
 
@@ -257,16 +262,35 @@ whether kill and death clips saved; any NUI or CORS errors in the F8 console.
 
 Report: anything that did not behave as described.
 
+## Verified so far
+
+On a Windows 11 25H2 VM (Proxmox, no GPU passthrough, MSVC 17 / VS 2022 Build Tools, OBS 33.0.3):
+
+| Area | Result |
+|------|--------|
+| `fetch-obs.ps1` in Windows PowerShell 5.1 | all steps work, including `obs.lib` (dumpbin + lib via vswhere) |
+| MSVC build, `/W4 /permissive-` | 0 warnings, 0 errors in WolfClip's code; 558 KB exe |
+| libobs start, D3D11, plugin loading from `core/` | works |
+| Encoder chain | AV1, HEVC, H.264 AMF each reported unavailable, falls through as designed |
+| Tray icon, colour states, toasts | work (blue dot on fallback, warning toast on errors) |
+| `scripts/smoke-test.ps1` (API, loopback bind, Origin/Host rules, NUI preflight, burst merge, clip streams) | all checks pass |
+| Saved clip | 1 MP4 for a burst of 3 triggers, full buffer length, 2 audio tracks, name carries the reason |
+| Hot reload of resolution, scale and buffer length from config.json | applied within about 1 s |
+| Missing clip folder | created on save |
+| No encoder available | buffer stops, error in `/status` and a toast; recovers on its own when allowed again |
+| Invalid config.json | ignored; keeps running on the last good config |
+
+The VM has no AMD GPU, so the save path was tested with a test-only build
+(`-DWOLFCLIP_TEST_CPU_ENCODER=ON`, which allows x264 as a last resort). The normal build never encodes on the CPU.
+
 ## Still unverified
 
-Everything below needs a Windows machine with the game. Nothing here could run on the build host (macOS).
+These need the real PC with the RX 9070 XT and the game:
 
-1. MSVC build. The code compiles and links warning-free with MinGW GCC 16 (`-Wall -Wextra`) against the real OBS 33.0.3 `obs.dll`, but MSVC has not compiled it.
-2. The `obs.lib` step of `fetch-obs.ps1` (vswhere, dumpbin, lib). Every other step was run and works.
-3. libobs start, plugin loading and the AMF AV1 texture path on the RX 9070 XT.
-4. game_capture hooking FiveM by the `grcWindow` window class. The class name comes from common GTA V knowledge, not from a test.
-5. All performance and RAM numbers.
-6. The CEventNetworkEntityDamage fatal argument index (6) on the current game build.
-7. NUI `fetch` from `https://cfx-nui-wolfclip_trigger` to `http://127.0.0.1:47800` (Chromium private network rules), and the exact Origin string FiveM sends.
-8. Save notifications while the game runs in exclusive fullscreen (Windows may hold them back; borderless is fine).
-9. Settings dialog layout at display scaling above 100%.
+1. The AMF AV1 texture path on the RX 9070 XT (and that it never reroutes to AMF's CPU-copy fallback).
+2. game_capture hooking FiveM by the `grcWindow` window class.
+3. All performance and RAM numbers.
+4. The CEventNetworkEntityDamage fatal argument index (6) on the current game build.
+5. NUI `fetch` from inside FiveM to `http://127.0.0.1:47800` (the server side of CORS and Private Network Access is verified by the smoke test; FiveM's actual Origin string is not).
+6. Save notifications while the game runs in exclusive fullscreen.
+7. Settings dialog layout at display scaling above 100%.
