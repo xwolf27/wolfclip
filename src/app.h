@@ -41,6 +41,7 @@ private:
   void checkConfigFile();
 
   void addTrayIcon();
+  bool promoteTrayIcon();
   void updateTray();
   void showMenu();
   void toast(const std::string& title, const std::string& text, bool error = false);
@@ -54,6 +55,7 @@ private:
   UINT taskbarCreatedMsg_ = 0;
   HICON icon_ = nullptr;
   int iconState_ = -1;
+  int promoteTries_ = 0;  // ticks left to look for our NotifyIconSettings entry
 
   Config cfg_;
   std::atomic<bool> soundOn_{true};  // read from libobs threads

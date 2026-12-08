@@ -550,6 +550,46 @@ void App::addTrayIcon() {
   nid.uVersion = NOTIFYICON_VERSION_4;
   Shell_NotifyIconW(NIM_SETVERSION, &nid);
   iconState_ = -1;
+  promoteTries_ = promoteTrayIcon() ? 0 : 30;
+}
+
+// Windows 11 puts new tray icons in the overflow. Explorer keeps one entry per
+// exe under HKCU\Control Panel\NotifyIconSettings and only writes IsPromoted
+// once the user picks a place, so promote ours only while that value is unset:
+// if the user later drags the icon into the overflow, that choice sticks.
+// The entry can appear a moment after NIM_ADD, hence the retries from the timer.
+// Returns true once our entry was found (promoted now or already decided).
+bool App::promoteTrayIcon() {
+  wchar_t exe[MAX_PATH];
+  DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (!n || n >= MAX_PATH) return true;
+
+  HKEY root;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0,
+                    KEY_ENUMERATE_SUB_KEYS, &root) != ERROR_SUCCESS)
+    return false;
+  bool found = false;
+  wchar_t name[256];
+  for (DWORD i = 0; !found; ++i) {
+    DWORD len = 256;
+    if (RegEnumKeyExW(root, i, name, &len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+    HKEY k;
+    if (RegOpenKeyExW(root, name, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &k) != ERROR_SUCCESS) continue;
+    wchar_t path[MAX_PATH];
+    DWORD size = sizeof(path);
+    if (RegGetValueW(k, nullptr, L"ExecutablePath", RRF_RT_REG_SZ, nullptr, path, &size) == ERROR_SUCCESS &&
+        _wcsicmp(path, exe) == 0) {
+      found = true;
+      if (RegQueryValueExW(k, L"IsPromoted", nullptr, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND) {
+        DWORD one = 1;
+        RegSetValueExW(k, L"IsPromoted", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one));
+        wlog::info("WolfClip: tray icon pinned to the taskbar");
+      }
+    }
+    RegCloseKey(k);
+  }
+  RegCloseKey(root);
+  return found;
 }
 
 void App::updateTray() {
@@ -759,6 +799,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
         engine_.tick();
         checkConfigFile();
         if (++ticks_ % 5 == 0 && !allHotkeysOk()) registerHotkeys(true);  // retry taken keys
+        if (promoteTries_ > 0) promoteTries_ = promoteTrayIcon() ? 0 : promoteTries_ - 1;
         updateTray();
       }
       return 0;

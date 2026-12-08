@@ -41,6 +41,10 @@ A tray icon appears. Its colour shows the state:
 
 Right-click for: save clip, start/stop, clips folder, settings, config.json, log folder, exit.
 
+Windows 11 puts new tray icons in the overflow (^). WolfClip pins its own icon to the taskbar the
+first time Windows sees its exe (`IsPromoted` under `HKCU\Control Panel\NotifyIconSettings`). If you
+drag it back into the overflow, that choice sticks; WolfClip only sets the value while it is unset.
+
 ## Runtime layout
 
 OBS 33 changed its packaging: plugins now live in `core/<plugin>/`, not `obs-plugins/64bit`.
