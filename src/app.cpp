@@ -33,7 +33,7 @@ constexpr int kHotkeySwitch = 4;
 constexpr UINT kTrayId = 1;
 
 enum MenuId : UINT {
-  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_SRC_GAME, ID_SRC_DESKTOP, ID_SRC_AUTO, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
+  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_SRC_GAME, ID_SRC_DESKTOP, ID_SRC_AUTO, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT, ID_COPY_LAST
 };
 
 App* g_hookApp = nullptr;  // for the low-level keyboard hook callback
@@ -254,6 +254,7 @@ bool App::init(std::string& err) {
 
 void App::shutdown() {
   closePreviewWindow();  // its display must go before obs_shutdown
+  destroyPopup();
   if (hwnd_) {
     KillTimer(hwnd_, kTimer);
     UnregisterHotKey(hwnd_, kHotkeyClip);
@@ -630,15 +631,24 @@ void App::updateTray() {
   Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-void App::toast(const std::string& title, const std::string& text, bool error) {
-  NOTIFYICONDATAW nid{sizeof(nid)};
-  nid.hWnd = hwnd_;
-  nid.uID = kTrayId;
-  nid.uFlags = NIF_INFO;
-  nid.dwInfoFlags = (error ? NIIF_WARNING : NIIF_INFO) | NIIF_NOSOUND;
-  copyTrunc(nid.szInfoTitle, ARRAYSIZE(nid.szInfoTitle), title);
-  copyTrunc(nid.szInfo, ARRAYSIZE(nid.szInfo), text);
-  Shell_NotifyIconW(NIM_MODIFY, &nid);
+// WolfClip's own popup (popup.cpp), not a Windows notification: those are
+// often switched off, and Windows 11 hides them while a game runs.
+void App::toast(const std::string& title, const std::string& text, bool error, const std::string& copyPath) {
+  showPopup(inst_, title, text, error, copyPath);
+}
+
+void App::copyLastClip() {
+  if (lastToastedClip_.empty()) {
+    toast("Nothing to copy", "No clip or screenshot saved since WolfClip started.");
+    return;
+  }
+  if (copyFileToClipboard(hwnd_, widen(lastToastedClip_))) {
+    wlog::info("WolfClip: copied %s to the clipboard", fileName(lastToastedClip_).c_str());
+    toast("Copied", fileName(lastToastedClip_) + "\nPaste it with Ctrl+V");
+  } else {
+    wlog::warn("WolfClip: could not copy the clip to the clipboard (%lu)", GetLastError());
+    toast("Could not copy", "The clipboard is in use by another app. Try again.", true);
+  }
 }
 
 void App::postToast(const std::string& title, const std::string& text, bool error) {
@@ -672,6 +682,8 @@ void App::showMenu() {
               widen(std::string(s.armed ? "Stop recording" : "Start recording") +
                     (cfg_.hotkey_toggle.empty() ? "" : "\t" + cfg_.hotkey_toggle)).c_str());
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING | (lastToastedClip_.empty() ? MF_GRAYED : 0), ID_COPY_LAST,
+              L"Copy last clip (paste with Ctrl+V)");
   AppendMenuW(m, MF_STRING, ID_OPEN_CLIPS, L"Open clips folder");
   AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings...");
   AppendMenuW(m, MF_STRING, ID_OPEN_CONFIG, L"Edit config.json");
@@ -700,6 +712,7 @@ void App::showMenu() {
       updateTray();
       break;
     case ID_OPEN_CLIPS: openClipsFolder(false); break;
+    case ID_COPY_LAST: copyLastClip(); break;
     case ID_SETTINGS: showSettingsDialog(*this); break;
     case ID_OPEN_CONFIG:
       ShellExecuteW(nullptr, L"open", L"notepad.exe", widen("\"" + paths::configFile() + "\"").c_str(),
@@ -766,7 +779,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
       lastToastedClip_ = *path;
       if (cfg_.sound_on_save) playCue(true);
-      if (cfg_.notify_on_save) toast("Clip saved", fileName(*path));
+      if (cfg_.notify_on_save) toast("Clip saved", fileName(*path), false, *path);
       return 0;
     }
     case WM_APP_SHOW_PREVIEW:
@@ -776,7 +789,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
       lastToastedClip_ = *path;
       if (cfg_.sound_on_save) playCue(true);
-      if (cfg_.notify_on_save) toast("Screenshot saved", fileName(*path));
+      if (cfg_.notify_on_save) toast("Screenshot saved", fileName(*path), false, *path);
       return 0;
     }
     case WM_HOTKEY:

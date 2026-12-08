@@ -44,7 +44,9 @@ private:
   bool promoteTrayIcon();
   void updateTray();
   void showMenu();
-  void toast(const std::string& title, const std::string& text, bool error = false);
+  void toast(const std::string& title, const std::string& text, bool error = false,
+             const std::string& copyPath = {});
+  void copyLastClip();
   void postToast(const std::string& title, const std::string& text, bool error = false);
 
   void openClipsFolder(bool selectLast);
@@ -83,3 +85,11 @@ void showSettingsDialog(App& app);
 // Preview window (preview.cpp). Opens or focuses the single instance.
 void showPreviewWindow(App& app);
 void closePreviewWindow();
+
+// Notification popup (popup.cpp). Replaces Windows notifications, which are
+// often off or hidden while a game runs. A non-empty copyPath makes a click
+// copy that file to the clipboard.
+void showPopup(HINSTANCE inst, const std::string& title, const std::string& text, bool error,
+               const std::string& copyPath = {});
+void destroyPopup();
+bool copyFileToClipboard(HWND owner, std::wstring path);

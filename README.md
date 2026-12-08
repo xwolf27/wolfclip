@@ -197,7 +197,7 @@ no restart needed:
 | `game_audio_only` | `false` | desktop track carries only the game (Windows per-process loopback of the `window_class` process). Discord, music and browser stay out. Turns `desktop_audio` on by itself |
 | `container` | `mp4` | `mp4`, `mkv`, `mov` (AV1 clips use MP4 when `mov` is set) |
 | `mp4_faststart` | `true` | index at the front of MP4/MOV, so Discord and browsers preview before the full download |
-| `notify_on_save` | `true` | notification when a clip is saved |
+| `notify_on_save` | `true` | popup when a clip or screenshot is saved. WolfClip draws its own popup (bottom-right of the game's monitor, never takes focus, left out of screen capture) because Windows notifications are often off or hidden while a game runs. Click it to copy the file, then paste with Ctrl+V; the tray menu also has "Copy last clip" |
 | `sound_on_save` | `true` | two short rising notes on save, one low note on failure |
 | `start_with_windows` | `false` | adds `WolfClip` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | `arm_on_launch` | `true` | start the replay buffer as soon as WolfClip starts |
