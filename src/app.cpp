@@ -1,0 +1,485 @@
+#include "app.h"
+#include "log.h"
+
+#include <shellapi.h>
+#include <shlobj.h>
+
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+namespace {
+
+constexpr UINT WM_APP_TRAY = WM_APP + 1;
+constexpr UINT WM_APP_STATE = WM_APP + 2;
+constexpr UINT WM_APP_TOAST = WM_APP + 3;
+constexpr UINT WM_APP_SAVED = WM_APP + 4;
+constexpr UINT_PTR kTimer = 1;
+constexpr int kHotkeyClip = 1;
+constexpr int kHotkeyToggle = 2;
+constexpr UINT kTrayId = 1;
+
+enum MenuId : UINT {
+  ID_SAVE = 100, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
+};
+
+struct ToastMsg {
+  std::string title, text;
+  bool error;
+};
+
+// Tray icon drawn at runtime: a filled dot whose colour shows the state.
+HICON makeDotIcon(COLORREF rgb) {
+  const int n = GetSystemMetrics(SM_CXSMICON);
+  BITMAPV5HEADER bi{};
+  bi.bV5Size = sizeof(bi);
+  bi.bV5Width = n;
+  bi.bV5Height = -n;
+  bi.bV5Planes = 1;
+  bi.bV5BitCount = 32;
+  bi.bV5Compression = BI_BITFIELDS;
+  bi.bV5RedMask = 0x00FF0000;
+  bi.bV5GreenMask = 0x0000FF00;
+  bi.bV5BlueMask = 0x000000FF;
+  bi.bV5AlphaMask = 0xFF000000;
+  void* bits = nullptr;
+  HDC dc = GetDC(nullptr);
+  HBITMAP color = CreateDIBSection(dc, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  ReleaseDC(nullptr, dc);
+  auto* px = static_cast<uint32_t*>(bits);
+  const float c = (n - 1) / 2.0f, r = n * 0.42f;
+  for (int y = 0; y < n; ++y)
+    for (int x = 0; x < n; ++x) {
+      float dx = x - c, dy = y - c;
+      float d = r - std::sqrt(dx * dx + dy * dy);  // >0 inside
+      float a = d >= 1 ? 1.f : (d <= 0 ? 0.f : d);
+      uint8_t A = (uint8_t)(a * 255);
+      // premultiplied BGRA
+      uint8_t R = (uint8_t)(GetRValue(rgb) * a), G = (uint8_t)(GetGValue(rgb) * a),
+              B = (uint8_t)(GetBValue(rgb) * a);
+      px[y * n + x] = (uint32_t)A << 24 | (uint32_t)R << 16 | (uint32_t)G << 8 | B;
+    }
+  HBITMAP mask = CreateBitmap(n, n, 1, 1, nullptr);
+  ICONINFO ii{TRUE, 0, 0, mask, color};
+  HICON ico = CreateIconIndirect(&ii);
+  DeleteObject(mask);
+  DeleteObject(color);
+  return ico;
+}
+
+std::string jsonEscape(const std::string& s) {
+  std::string o;
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n"; break;
+      case '\r': o += "\\r"; break;
+      case '\t': o += "\\t"; break;
+      default:
+        if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); o += b; }
+        else o += (char)c;
+    }
+  }
+  return o;
+}
+
+std::string fileName(const std::string& path) {
+  auto p = path.find_last_of("/\\");
+  return p == std::string::npos ? path : path.substr(p + 1);
+}
+
+bool fileMtime(const std::string& path, FILETIME& out) {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  if (!GetFileAttributesExW(widen(path).c_str(), GetFileExInfoStandard, &d)) return false;
+  out = d.ftLastWriteTime;
+  return true;
+}
+
+void copyTrunc(wchar_t* dst, size_t cap, const std::string& s) {
+  std::wstring w = widen(s);
+  wcsncpy_s(dst, cap, w.c_str(), _TRUNCATE);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+
+int App::run(HINSTANCE inst) {
+  inst_ = inst;
+  std::string err;
+  if (!init(err)) {
+    wlog::error("WolfClip: startup failed: %s", err.c_str());
+    MessageBoxW(nullptr, widen("WolfClip could not start:\n\n" + err + "\n\nLog: " + wlog::currentFile()).c_str(),
+                L"WolfClip", MB_ICONERROR | MB_OK);
+    shutdown();
+    return 1;
+  }
+  MSG m;
+  while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    if (HWND dlg = FindWindowW(L"WolfClipSettings", nullptr); dlg && IsDialogMessageW(dlg, &m))
+      continue;
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+  }
+  shutdown();
+  return 0;
+}
+
+bool App::init(std::string& err) {
+  wlog::init(paths::logDir());
+
+  std::string cfgErr;
+  if (!cfg_.load(paths::configFile(), &cfgErr) && !cfgErr.empty())
+    wlog::warn("WolfClip: %s", cfgErr.c_str());
+  fileMtime(paths::configFile(), cfgMtime_);
+  wlog::info("WolfClip: config %s", paths::configFile().c_str());
+
+  WNDCLASSEXW wc{sizeof(wc)};
+  wc.lpfnWndProc = wndProc;
+  wc.hInstance = inst_;
+  wc.lpszClassName = L"WolfClipTray";
+  RegisterClassExW(&wc);
+  hwnd_ = CreateWindowExW(0, wc.lpszClassName, L"WolfClip", WS_OVERLAPPED, 0, 0, 0, 0, nullptr,
+                          nullptr, inst_, this);
+  if (!hwnd_) { err = "could not create the tray window"; return false; }
+  taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
+  addTrayIcon();
+
+  // Engine callbacks run on libobs threads: post to the UI thread.
+  EngineEvents ev;
+  HWND h = hwnd_;
+  ev.stateChanged = [h] { PostMessageW(h, WM_APP_STATE, 0, 0); };
+  ev.bufferStarted = [this](const std::string& id, bool fellBack) {
+    if (fellBack)
+      postToast("Encoder fallback", "Preferred codec unavailable. Recording with " + id + ".", true);
+    PostMessageW(hwnd_, WM_APP_STATE, 0, 0);
+  };
+  ev.bufferFailed = [this](const std::string& why) { postToast("Recording problem", why, true); };
+  ev.saved = [h](const std::string& path) {
+    PostMessageW(h, WM_APP_SAVED, 0, (LPARAM) new std::string(path));
+  };
+  ev.saveFailed = [this](const std::string& why) { postToast("Clip not saved", why, true); };
+
+  if (!engine_.startup(cfg_, std::move(ev), err)) return false;
+
+  scheduler_.setTiming(cfg_.post_roll_ms, cfg_.merge_max_ms);
+  scheduler_.start([this](const std::string& tag) {
+    std::string e;
+    if (!engine_.requestSave(tag, e)) postToast("Clip not saved", e, true);
+  });
+
+  restartServer();
+  registerHotkeys();
+  SetTimer(hwnd_, kTimer, 1000, nullptr);
+  engine_.tick();
+  updateTray();
+
+  if (!serverError_.empty())
+    toast("WolfClip", "Running, but the trigger API is off: " + serverError_, true);
+  return true;
+}
+
+void App::shutdown() {
+  if (hwnd_) {
+    KillTimer(hwnd_, kTimer);
+    UnregisterHotKey(hwnd_, kHotkeyClip);
+    UnregisterHotKey(hwnd_, kHotkeyToggle);
+  }
+  server_.stop();
+  scheduler_.stop();
+  engine_.shutdown();
+  if (hwnd_) {
+    NOTIFYICONDATAW nid{sizeof(nid)};
+    nid.hWnd = hwnd_;
+    nid.uID = kTrayId;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+  }
+  if (icon_) DestroyIcon(icon_);
+  icon_ = nullptr;
+  wlog::info("WolfClip: exit");
+  wlog::shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// Config
+
+void App::saveAndApply(const Config& next) {
+  Config c = next;
+  c.validate();
+  std::string err;
+  if (!c.save(paths::configFile(), &err)) {
+    toast("Settings not saved", err, true);
+    return;
+  }
+  fileMtime(paths::configFile(), cfgMtime_);
+  applyConfig(c, false);
+}
+
+void App::checkConfigFile() {
+  FILETIME t;
+  if (!fileMtime(paths::configFile(), t) || CompareFileTime(&t, &cfgMtime_) == 0) return;
+  cfgMtime_ = t;
+  Config c;
+  std::string err;
+  if (!c.load(paths::configFile(), &err)) {
+    toast("config.json not applied", err.empty() ? "Could not read the file" : err, true);
+    return;
+  }
+  wlog::info("WolfClip: config.json changed on disk, reloading");
+  applyConfig(c, true);
+}
+
+void App::applyConfig(const Config& next, bool fromFile) {
+  Config prev = cfg_;
+  cfg_ = next;
+  std::string note = engine_.applyConfig(next);
+  scheduler_.setTiming(next.post_roll_ms, next.merge_max_ms);
+  if (prev.port != next.port) restartServer();
+  if (prev.hotkey_clip != next.hotkey_clip || prev.hotkey_toggle != next.hotkey_toggle)
+    registerHotkeys();
+  updateTray();
+  if (!note.empty()) toast("Settings applied", note);
+  else if (fromFile) toast("Settings applied", "config.json reloaded");
+}
+
+void App::registerHotkeys() {
+  UnregisterHotKey(hwnd_, kHotkeyClip);
+  UnregisterHotKey(hwnd_, kHotkeyToggle);
+  auto reg = [this](int id, const std::string& s) {
+    unsigned mods, vk;
+    if (s.empty() || !parseHotkey(s, mods, vk)) return;
+    if (!RegisterHotKey(hwnd_, id, mods | MOD_NOREPEAT, vk)) {
+      wlog::warn("WolfClip: hotkey %s is taken by another app", s.c_str());
+      toast("Hotkey unavailable", s + " is already used by another app. Pick another in Settings.", true);
+    }
+  };
+  reg(kHotkeyClip, cfg_.hotkey_clip);
+  reg(kHotkeyToggle, cfg_.hotkey_toggle);
+}
+
+void App::restartServer() {
+  serverError_.clear();
+  std::string err;
+  if (!server_.start(
+          cfg_.port, [this](const std::string& reason) { scheduler_.trigger(reason); },
+          [this] { return statusJson(); }, err)) {
+    serverError_ = err;
+    wlog::warn("WolfClip: trigger API not started: %s", err.c_str());
+  }
+}
+
+std::string App::statusJson() {
+  EngineStatus s = engine_.status();
+  char buf[1024];
+  std::snprintf(buf, sizeof(buf),
+                "{\"recording\":%s,\"armed\":%s,\"hooked\":%s,\"game\":\"%s\","
+                "\"encoder\":\"%s\",\"codec\":\"%s\",\"encoder_fallback\":%s,"
+                "\"resolution\":\"%ux%u\",\"canvas\":\"%ux%u\",\"fps\":%u,"
+                "\"buffer_seconds\":%d,\"buffered_seconds\":%d,\"clip_pending\":%s,"
+                "\"last_clip\":\"%s\",\"error\":\"%s\"}",
+                s.recording ? "true" : "false", s.armed ? "true" : "false",
+                s.hooked ? "true" : "false", jsonEscape(s.hookedExe).c_str(),
+                jsonEscape(s.encoder).c_str(), s.codec.c_str(),
+                s.encoderFellBack ? "true" : "false", s.outW, s.outH, s.baseW, s.baseH, s.fps,
+                s.bufferSeconds, s.bufferedSeconds, scheduler_.pending() ? "true" : "false",
+                jsonEscape(s.lastClip).c_str(), jsonEscape(s.lastError).c_str());
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// Tray
+
+void App::addTrayIcon() {
+  NOTIFYICONDATAW nid{sizeof(nid)};
+  nid.hWnd = hwnd_;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+  nid.uCallbackMessage = WM_APP_TRAY;
+  if (!icon_) icon_ = makeDotIcon(RGB(140, 140, 140));
+  nid.hIcon = icon_;
+  wcscpy_s(nid.szTip, L"WolfClip");
+  Shell_NotifyIconW(NIM_ADD, &nid);
+  nid.uVersion = NOTIFYICON_VERSION_4;
+  Shell_NotifyIconW(NIM_SETVERSION, &nid);
+  iconState_ = -1;
+}
+
+void App::updateTray() {
+  EngineStatus s = engine_.status();
+  // 0 stopped (grey), 1 waiting for game (amber), 2 recording (green),
+  // 3 recording on fallback encoder (blue), 4 error (red)
+  int state = !s.armed ? 0
+              : s.recording ? (s.encoderFellBack ? 3 : 2)
+              : !s.lastError.empty() ? 4
+              : 1;
+  NOTIFYICONDATAW nid{sizeof(nid)};
+  nid.hWnd = hwnd_;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_TIP | NIF_SHOWTIP;
+  if (state != iconState_) {
+    static const COLORREF colors[] = {RGB(140, 140, 140), RGB(230, 160, 20), RGB(40, 190, 70),
+                                      RGB(40, 120, 230), RGB(220, 50, 50)};
+    if (icon_) DestroyIcon(icon_);
+    icon_ = makeDotIcon(colors[state]);
+    nid.uFlags |= NIF_ICON;
+    nid.hIcon = icon_;
+    iconState_ = state;
+  }
+  std::string tip;
+  switch (state) {
+    case 0: tip = "WolfClip: stopped"; break;
+    case 1: tip = "WolfClip: waiting for the game"; break;
+    case 4: tip = "WolfClip: " + s.lastError; break;
+    default: {
+      char b[128];
+      std::snprintf(b, sizeof(b), "WolfClip: %s %ux%u@%u, %d/%ds", s.codec.c_str(), s.outW,
+                    s.outH, s.fps, s.bufferedSeconds, s.bufferSeconds);
+      tip = b;
+    }
+  }
+  copyTrunc(nid.szTip, ARRAYSIZE(nid.szTip), tip);
+  Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void App::toast(const std::string& title, const std::string& text, bool error) {
+  NOTIFYICONDATAW nid{sizeof(nid)};
+  nid.hWnd = hwnd_;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_INFO;
+  nid.dwInfoFlags = (error ? NIIF_WARNING : NIIF_INFO) | NIIF_NOSOUND;
+  copyTrunc(nid.szInfoTitle, ARRAYSIZE(nid.szInfoTitle), title);
+  copyTrunc(nid.szInfo, ARRAYSIZE(nid.szInfo), text);
+  Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void App::postToast(const std::string& title, const std::string& text, bool error) {
+  PostMessageW(hwnd_, WM_APP_TOAST, 0, (LPARAM) new ToastMsg{title, text, error});
+}
+
+void App::showMenu() {
+  EngineStatus s = engine_.status();
+  HMENU m = CreatePopupMenu();
+  std::string head = s.recording ? "Recording " + s.codec + " " + std::to_string(s.outW) + "x" +
+                                       std::to_string(s.outH) + "@" + std::to_string(s.fps)
+                     : !s.armed ? "Stopped"
+                     : "Waiting for the game";
+  AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(head).c_str());
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING | (s.recording ? 0 : MF_GRAYED), ID_SAVE,
+              widen("Save clip now\t" + cfg_.hotkey_clip).c_str());
+  AppendMenuW(m, MF_STRING, ID_TOGGLE,
+              widen(std::string(s.armed ? "Stop recording" : "Start recording") +
+                    (cfg_.hotkey_toggle.empty() ? "" : "\t" + cfg_.hotkey_toggle)).c_str());
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, ID_OPEN_CLIPS, L"Open clips folder");
+  AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings...");
+  AppendMenuW(m, MF_STRING, ID_OPEN_CONFIG, L"Edit config.json");
+  AppendMenuW(m, MF_STRING, ID_OPEN_LOGS, L"Open log folder");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit");
+
+  POINT pt;
+  GetCursorPos(&pt);
+  SetForegroundWindow(hwnd_);
+  UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0,
+                            hwnd_, nullptr);
+  DestroyMenu(m);
+  PostMessageW(hwnd_, WM_NULL, 0, 0);
+
+  switch (cmd) {
+    case ID_SAVE: scheduler_.trigger("manual", 0); break;
+    case ID_TOGGLE: engine_.setArmed(!engine_.armed()); updateTray(); break;
+    case ID_OPEN_CLIPS: openClipsFolder(false); break;
+    case ID_SETTINGS: showSettingsDialog(*this); break;
+    case ID_OPEN_CONFIG:
+      ShellExecuteW(nullptr, L"open", L"notepad.exe", widen("\"" + paths::configFile() + "\"").c_str(),
+                    nullptr, SW_SHOWNORMAL);
+      break;
+    case ID_OPEN_LOGS:
+      ShellExecuteW(nullptr, L"open", widen(paths::logDir()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      break;
+    case ID_EXIT: PostQuitMessage(0); break;
+  }
+}
+
+void App::openClipsFolder(bool selectLast) {
+  std::string dir = cfg_.effectiveClipDir();
+  CreateDirectoryW(widen(dir).c_str(), nullptr);
+  if (selectLast && !lastToastedClip_.empty()) {
+    std::wstring p = widen(lastToastedClip_);
+    for (auto& c : p) if (c == L'/') c = L'\\';
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + p + L"\"").c_str(), nullptr,
+                  SW_SHOWNORMAL);
+  } else {
+    ShellExecuteW(nullptr, L"open", widen(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+LRESULT CALLBACK App::wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+  }
+  auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+  if (app && app->hwnd_ == h) return app->handle(msg, wp, lp);
+  return DefWindowProcW(h, msg, wp, lp);
+}
+
+LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == taskbarCreatedMsg_ && taskbarCreatedMsg_) {  // Explorer restarted
+    addTrayIcon();
+    updateTray();
+    return 0;
+  }
+  switch (msg) {
+    case WM_APP_TRAY:
+      switch (LOWORD(lp)) {
+        case WM_CONTEXTMENU:
+        case WM_RBUTTONUP: showMenu(); break;
+        case WM_LBUTTONDBLCLK: openClipsFolder(false); break;
+        case NIN_BALLOONUSERCLICK: openClipsFolder(true); break;
+      }
+      return 0;
+    case WM_APP_STATE:
+      updateTray();
+      return 0;
+    case WM_APP_TOAST: {
+      std::unique_ptr<ToastMsg> t(reinterpret_cast<ToastMsg*>(lp));
+      toast(t->title, t->text, t->error);
+      updateTray();
+      return 0;
+    }
+    case WM_APP_SAVED: {
+      std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
+      lastToastedClip_ = *path;
+      if (cfg_.notify_on_save) toast("Clip saved", fileName(*path));
+      return 0;
+    }
+    case WM_HOTKEY:
+      if (wp == kHotkeyClip) scheduler_.trigger("manual", 0);
+      if (wp == kHotkeyToggle) {
+        engine_.setArmed(!engine_.armed());
+        toast("WolfClip", engine_.armed() ? "Recording on" : "Recording off");
+        updateTray();
+      }
+      return 0;
+    case WM_TIMER:
+      if (wp == kTimer) {
+        engine_.tick();
+        checkConfigFile();
+        updateTray();
+      }
+      return 0;
+    case WM_QUERYENDSESSION:
+      return TRUE;
+    case WM_ENDSESSION:
+      if (wp) PostQuitMessage(0);
+      return 0;
+  }
+  return DefWindowProcW(hwnd_, msg, wp, lp);
+}
