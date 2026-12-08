@@ -117,6 +117,18 @@ and never builds or injects anything of its own. It does not read or write game 
 resource uses only public natives and game events. Never replace the files in
 `core/win-capture/data`.
 
+## FiveM or desktop
+
+WolfClip can clip FiveM (game capture) or a whole monitor (OBS monitor capture: Windows desktop
+duplication or Windows Graphics Capture, chosen by OBS; GPU only, no hook, nothing injected).
+Flick between them with Ctrl+F11, the "Show desktop" / "Show FiveM" button in the preview window,
+or the tray menu. Auto mode clips FiveM while it runs and the desktop otherwise.
+
+Both sources sit in one scene and switching only changes which one is visible, so the buffer keeps
+running. The part of the buffer recorded before the switch still shows the old source. A hidden monitor
+capture is shut down completely by OBS, so clipping FiveM costs nothing extra. In desktop mode
+everything on that monitor is recorded, including Discord or browser windows.
+
 ## Preview window
 
 Tray menu > Show preview, or start WolfClip again while it runs. The window shows exactly what the
@@ -167,8 +179,12 @@ no restart needed:
 | `screenshot_dir` | empty | empty means `Screenshots` inside the clip folder |
 | `hotkey_toggle` | `Ctrl+F10` | start/stop recording |
 | `port` | `47800` | bound to 127.0.0.1 only |
+| `capture_source` | `game` | `game` (FiveM), `desktop` (a monitor), `auto` (FiveM while running, else desktop). Applied live |
+| `desktop_monitor` | empty | empty = primary monitor, or a device name such as `\\.\DISPLAY2` |
+| `desktop_cursor` | `true` | show the mouse pointer in desktop mode |
+| `hotkey_switch` | `Ctrl+F11` | flick between FiveM and desktop |
 | `capture_mode` | `window` | `window` matches `window_class` (GTA's `grcWindow`); `any_fullscreen` hooks whatever is fullscreen |
-| `record_only_when_hooked` | `true` | no encoding while the game is not running |
+| `record_only_when_hooked` | `true` | no encoding while the game is not running (FiveM mode only) |
 | `desktop_audio`, `mic_audio` | `true` | |
 | `mixed_audio_track` | `true` | with both on: track 1 = desktop + mic mixed, track 2 = desktop, track 3 = mic |
 | `game_audio_only` | `false` | desktop track carries only the game (Windows per-process loopback of the `window_class` process). Discord, music and browser stay out |
@@ -347,6 +363,10 @@ On a Windows 11 25H2 VM (Proxmox, no GPU passthrough, MSVC 17 / VS 2022 Build To
 | MKV container | hot reload to `mkv`, next clip is MKV with 1 video and 3 audio tracks |
 | Double save request | two `hotkey` requests 200 ms apart give 1 clip, the duplicate is logged |
 | Crash recovery | complete file in `.saving` moved to the clip folder; file cut at 60% moved to `damaged\` ("index points past the media data") |
+| Screenshot | F11 (real key press) and `POST /screenshot`: 2560x1440 PNG, full canvas size, no `.part` left |
+| F12 clip | real key press through the keyboard hook (Windows refuses `RegisterHotKey` for F12); clip saved and verified |
+| Preview | opens from a second launch; draws the canvas letterboxed; Disable/Enable preview works and is saved |
+| FiveM or desktop | "Show desktop" button switches to the monitor (preview and F11 screenshot show the desktop), Ctrl+F11 switches back, choice saved |
 | Hot reload of resolution, scale and buffer length from config.json | applied within about 1 s |
 | Missing clip folder | created on save |
 | No encoder available | buffer stops, error in `/status` and a toast; recovers on its own when allowed again |
