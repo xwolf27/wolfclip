@@ -338,6 +338,10 @@ AudioLayout audioLayout(const Config& c) {
     l.micMixers = 1u << 1;
     l.tracks.push_back({1, "wolfclip_aac_mic"});
   }
+  // replay_buffer is an audio+video output: with no audio encoder at all,
+  // obs_output_start fails without any error text. Keep one silent track
+  // (mixer 0 has no sources attached) so a video-only setup still records.
+  if (l.tracks.empty()) l.tracks.push_back({0, "wolfclip_aac_silent"});
   return l;
 }
 } // namespace
@@ -890,6 +894,17 @@ std::string ObsEngine::applyConfig(const Config& next) {
                       prev.mixed_audio_track != next.mixed_audio_track ||
                       prev.game_audio_only != next.game_audio_only ||
                       (next.game_audio_only && prev.window_class != next.window_class);
+
+  if (audioChanged)
+    wlog::info("WolfClip: audio settings changed: desktop %s -> %s, mic %s -> %s, game only %s -> %s",
+               prev.desktop_audio ? "on" : "off", next.desktop_audio ? "on" : "off",
+               prev.mic_audio ? "on" : "off", next.mic_audio ? "on" : "off",
+               prev.game_audio_only ? "on" : "off", next.game_audio_only ? "on" : "off");
+  if (!next.desktop_audio && !next.mic_audio)
+    wlog::warn("WolfClip: desktop and mic audio are both off; clips get a silent audio track");
+  if (videoChanged || encChanged)
+    wlog::info("WolfClip: %s%s changed, restarting the buffer", videoChanged ? "video " : "",
+               encChanged ? "encoder/audio/buffer settings" : "");
 
   std::string note;
   if (captureChanged) applyCaptureSettings();

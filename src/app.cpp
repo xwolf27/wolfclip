@@ -312,6 +312,7 @@ void App::checkConfigFile() {
 }
 
 void App::applyConfig(const Config& next, bool fromFile) {
+  wlog::info("WolfClip: applying settings from %s", fromFile ? "config.json" : "the app (settings, preview or source switch)");
   Config prev = cfg_;
   cfg_ = next;
   std::string note = engine_.applyConfig(next);
