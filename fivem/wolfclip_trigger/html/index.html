@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<body>
+<script>
+  // Fire and forget. If WolfClip is not running the request just fails silently.
+  window.addEventListener('message', (e) => {
+    if (!e.data || e.data.type !== 'clip') return;
+    fetch('http://127.0.0.1:47800/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: e.data.reason })
+    }).catch(() => {});
+  });
+</script>
+</body>
+</html>

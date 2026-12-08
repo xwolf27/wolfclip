@@ -1,0 +1,4 @@
+/build/
+/third_party/obs/
+/third_party/httplib.h
+/dist/
