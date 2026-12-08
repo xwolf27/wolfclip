@@ -15,7 +15,7 @@ namespace {
 enum Ctl : int {
   C_RES = 200, C_SCALE, C_FPS, C_CODEC, C_RC, C_CQP, C_BITRATE, C_PRESET, C_BUFFER, C_POSTROLL,
   C_DIR, C_BROWSE, C_HK_CLIP, C_HK_TOGGLE, C_MIC, C_DESKTOP, C_TOAST, C_SAVE, C_CANCEL, C_CONFIG,
-  C_CONTAINER, C_FASTSTART, C_GAMEAUDIO, C_MIXED, C_SOUND, C_AUTOSTART, C_ARM
+  C_CONTAINER, C_FASTSTART, C_GAMEAUDIO, C_MIXED, C_SOUND, C_AUTOSTART, C_ARM, C_HK_SHOT, C_SHOTFMT
 };
 
 struct Opt { const wchar_t* label; const char* value; };
@@ -25,6 +25,7 @@ const std::vector<Opt> kFps = {{L"60", "60"}, {L"120", "120"}};
 const std::vector<Opt> kCodec = {{L"AV1 (falls back to HEVC, then H.264)", "av1"}, {L"HEVC (falls back to H.264)", "hevc"}, {L"H.264", "h264"}};
 const std::vector<Opt> kRc = {{L"CQP (constant quality)", "CQP"}, {L"VBR", "VBR"}, {L"CBR", "CBR"}};
 const std::vector<Opt> kContainer = {{L"MP4 (plays everywhere)", "mp4"}, {L"MKV (safest if the PC crashes)", "mkv"}, {L"MOV", "mov"}};
+const std::vector<Opt> kShotFmt = {{L"PNG (lossless)", "png"}, {L"JPG (smaller)", "jpg"}};
 const std::vector<Opt> kPreset = {{L"Quality", "quality"}, {L"Balanced", "balanced"}, {L"Speed", "speed"}, {L"High quality (AV1 only)", "highQuality"}};
 
 App* g_app = nullptr;
@@ -124,6 +125,8 @@ void populate(HWND w, const Config& c) {
   SetWindowTextW(GetDlgItem(w, C_DIR), widen(c.effectiveClipDir()).c_str());
   SendMessageW(GetDlgItem(w, C_HK_CLIP), HKM_SETHOTKEY, toHotkeyCtl(c.hotkey_clip), 0);
   SendMessageW(GetDlgItem(w, C_HK_TOGGLE), HKM_SETHOTKEY, toHotkeyCtl(c.hotkey_toggle), 0);
+  SendMessageW(GetDlgItem(w, C_HK_SHOT), HKM_SETHOTKEY, toHotkeyCtl(c.hotkey_screenshot), 0);
+  fillCombo(w, C_SHOTFMT, kShotFmt, c.screenshot_format);
   CheckDlgButton(w, C_DESKTOP, c.desktop_audio ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(w, C_MIC, c.mic_audio ? BST_CHECKED : BST_UNCHECKED);
   CheckDlgButton(w, C_TOAST, c.notify_on_save ? BST_CHECKED : BST_UNCHECKED);
@@ -156,6 +159,8 @@ Config collect(HWND w) {
   std::string hk = fromHotkeyCtl(w, C_HK_CLIP);
   if (!hk.empty()) c.hotkey_clip = hk;
   c.hotkey_toggle = fromHotkeyCtl(w, C_HK_TOGGLE);
+  c.hotkey_screenshot = fromHotkeyCtl(w, C_HK_SHOT);
+  c.screenshot_format = comboValue(w, C_SHOTFMT, kShotFmt);
   c.desktop_audio = IsDlgButtonChecked(w, C_DESKTOP) == BST_CHECKED;
   c.mic_audio = IsDlgButtonChecked(w, C_MIC) == BST_CHECKED;
   c.notify_on_save = IsDlgButtonChecked(w, C_TOAST) == BST_CHECKED;
@@ -197,6 +202,7 @@ void build(HWND w) {
   y += RH;
   row(L"Save clip hotkey", HOTKEY_CLASSW, WS_BORDER | WS_TABSTOP, C_HK_CLIP, 160);
   row(L"Start/stop hotkey", HOTKEY_CLASSW, WS_BORDER | WS_TABSTOP, C_HK_TOGGLE, 160);
+  row(L"Screenshot hotkey", HOTKEY_CLASSW, WS_BORDER | WS_TABSTOP, C_HK_SHOT, 160);
   const int leftBottom = y;
 
   // Right column: file, audio and startup options.
@@ -209,6 +215,9 @@ void build(HWND w) {
   add(w, WC_COMBOBOXW, L"", combo, RX + 8, ry, RW - 8, 200, C_CONTAINER);
   ry += RH;
   check(L"Fast start (MP4/MOV preview before full download)", C_FASTSTART);
+  head(L"Screenshot format");
+  add(w, WC_COMBOBOXW, L"", combo, RX + 8, ry, RW - 8, 200, C_SHOTFMT);
+  ry += RH;
   ry += 8;
   head(L"Audio");
   check(L"Desktop audio", C_DESKTOP);

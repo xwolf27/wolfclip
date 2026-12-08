@@ -154,6 +154,36 @@ elseif (-not $status.recording) {
   }
 }
 
+# Screenshot: full canvas resolution, written whole (no .part left behind).
+$cfg2 = Get-Content (Join-Path $env:APPDATA "WolfClip\config.json") -Raw | ConvertFrom-Json
+$shotDir = if ($cfg2.screenshot_dir) { $cfg2.screenshot_dir } else {
+  $cd = if ($cfg2.clip_dir) { $cfg2.clip_dir } else { Join-Path ([Environment]::GetFolderPath("MyVideos")) "WolfClip" }
+  Join-Path $cd "Screenshots" }
+$shotExt = if ($cfg2.screenshot_format) { [string]$cfg2.screenshot_format } else { "png" }
+$st = (Http "GET" "/status").Body | ConvertFrom-Json
+if ($cfg2.record_only_when_hooked -ne $false -and -not $st.hooked) {
+  Write-Host "SKIP  screenshot: game not hooked and record_only_when_hooked is on" -ForegroundColor Yellow
+} else {
+  $t0 = Get-Date
+  $r = Http "POST" "/screenshot" @{ "Content-Type" = "text/plain" } ""
+  Check "POST /screenshot accepted" ($r.Status -eq 200) "got $($r.Status)"
+  $shot = $null
+  for ($t = 0; $t -lt 10 -and -not $shot; $t++) {
+    Start-Sleep 1
+    $shot = Get-ChildItem $shotDir -Filter "*.$shotExt" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $t0 } | Select-Object -First 1
+  }
+  Check "screenshot file written" ($null -ne $shot)
+  if ($shot) {
+    Add-Type -AssemblyName System.Drawing
+    $img = [System.Drawing.Image]::FromFile($shot.FullName)
+    $size = "$($img.Width)x$($img.Height)"; $img.Dispose()
+    Write-Host "      $($shot.Name)  $size  $([math]::Round($shot.Length / 1KB)) KB"
+    Check "screenshot is full canvas size" ($size -eq $st.canvas) "image $size, canvas $($st.canvas)"
+    $parts = @(Get-ChildItem $shotDir -Filter "*.part" -ErrorAction SilentlyContinue)
+    Check "no partial screenshot files" ($parts.Count -eq 0) "found $($parts.Count)"
+  }
+}
+
 Write-Host ""
 if ($script:failed) { Write-Host "$script:failed check(s) failed" -ForegroundColor Red }
 else { Write-Host "All checks passed" -ForegroundColor Green }

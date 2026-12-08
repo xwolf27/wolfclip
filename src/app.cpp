@@ -1,5 +1,9 @@
 #include "app.h"
 #include "log.h"
+#include "screenshot.h"
+
+#include <util/platform.h>
+#include <util/bmem.h>
 
 #include <shellapi.h>
 #include <shlobj.h>
@@ -19,13 +23,15 @@ constexpr UINT WM_APP_TRAY = WM_APP + 1;
 constexpr UINT WM_APP_STATE = WM_APP + 2;
 constexpr UINT WM_APP_TOAST = WM_APP + 3;
 constexpr UINT WM_APP_SAVED = WM_APP + 4;
+constexpr UINT WM_APP_SHOT = WM_APP + 5;
 constexpr UINT_PTR kTimer = 1;
 constexpr int kHotkeyClip = 1;
 constexpr int kHotkeyToggle = 2;
+constexpr int kHotkeyShot = 3;
 constexpr UINT kTrayId = 1;
 
 enum MenuId : UINT {
-  ID_SAVE = 100, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
+  ID_SAVE = 100, ID_SHOT, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT
 };
 
 App* g_hookApp = nullptr;  // for the low-level keyboard hook callback
@@ -249,7 +255,9 @@ void App::shutdown() {
     KillTimer(hwnd_, kTimer);
     UnregisterHotKey(hwnd_, kHotkeyClip);
     UnregisterHotKey(hwnd_, kHotkeyToggle);
+    UnregisterHotKey(hwnd_, kHotkeyShot);
   }
+  screenshot::drain(3000);
   if (llHook_) UnhookWindowsHookEx(llHook_);
   llHook_ = nullptr;
   g_hookApp = nullptr;
@@ -308,6 +316,7 @@ void App::applyConfig(const Config& next, bool fromFile) {
   if (prev.start_with_windows != next.start_with_windows) syncAutostart(next.start_with_windows);
   if (prev.port != next.port) restartServer();
   if (prev.hotkey_clip != next.hotkey_clip || prev.hotkey_toggle != next.hotkey_toggle ||
+      prev.hotkey_screenshot != next.hotkey_screenshot ||
       prev.hotkey_fallback_hook != next.hotkey_fallback_hook)
     registerHotkeys();
   updateTray();
@@ -319,9 +328,9 @@ void App::registerHotkeys(bool quiet) {
   // RegisterHotKey is delivered by Windows whatever window is in front,
   // fullscreen and elevated games included. It fails only when another app
   // already owns the same combination.
-  const std::string keys[2] = {cfg_.hotkey_clip, cfg_.hotkey_toggle};
-  const int ids[2] = {kHotkeyClip, kHotkeyToggle};
-  for (int i = 0; i < 2; ++i) {
+  const std::string keys[kHotkeys] = {cfg_.hotkey_clip, cfg_.hotkey_toggle, cfg_.hotkey_screenshot};
+  const int ids[kHotkeys] = {kHotkeyClip, kHotkeyToggle, kHotkeyShot};
+  for (int i = 0; i < kHotkeys; ++i) {
     if (!quiet || !hkOk_[i]) UnregisterHotKey(hwnd_, ids[i]);
     if (quiet && hkOk_[i]) continue;
     unsigned mods, vk;
@@ -350,7 +359,7 @@ void App::registerHotkeys(bool quiet) {
 
 
 void App::syncFallbackHook() {
-  bool want = cfg_.hotkey_fallback_hook && (!hkOk_[0] || !hkOk_[1]);
+  bool want = cfg_.hotkey_fallback_hook && !allHotkeysOk();
   if (llHook_ && (!want || ticks_ % 10 == 0)) {
     // Also re-installed every 10 s: Windows silently drops a low-level hook
     // whose thread was busy for longer than LowLevelHooksTimeout.
@@ -370,9 +379,10 @@ LRESULT CALLBACK App::llKeyboard(int code, WPARAM wp, LPARAM lp) {
     const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
     const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
     const bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
-    const std::string keys[2] = {a->cfg_.hotkey_clip, a->cfg_.hotkey_toggle};
-    const int ids[2] = {kHotkeyClip, kHotkeyToggle};
-    for (int i = 0; i < 2; ++i) {
+    const std::string keys[kHotkeys] = {a->cfg_.hotkey_clip, a->cfg_.hotkey_toggle,
+                                        a->cfg_.hotkey_screenshot};
+    const int ids[kHotkeys] = {kHotkeyClip, kHotkeyToggle, kHotkeyShot};
+    for (int i = 0; i < kHotkeys; ++i) {
       if (a->hkOk_[i]) continue;
       unsigned mods, vk;
       if (keys[i].empty() || !parseHotkey(keys[i], mods, vk) || k->vkCode != vk) continue;
@@ -402,6 +412,43 @@ void App::manualClip(const char* source) {
   scheduler_.trigger(source, 0);
 }
 
+void App::takeScreenshot(const char* source) {
+  const Config& c = cfg_;
+  if (c.record_only_when_hooked && !engine_.status().hooked) {
+    if (c.sound_on_save) playCue(false);
+    toast("Screenshot not saved", "Game not detected", true);
+    return;
+  }
+  const std::string dir = c.effectiveScreenshotDir();
+  const std::string ext = c.screenshot_format;
+  char* gen = os_generate_formatted_filename(ext.c_str(), true, c.filename_format.c_str());
+  std::string stem = gen ? gen : "screenshot";
+  bfree(gen);
+  if (stem.size() > ext.size() + 1) stem.resize(stem.size() - ext.size() - 1);
+  std::string name = stem;
+  for (int i = 2; GetFileAttributesW(widen(dir + "/" + name + "." + ext).c_str()) != INVALID_FILE_ATTRIBUTES; ++i)
+    name = stem + " (" + std::to_string(i) + ")";
+
+  screenshot::Request r;
+  r.dir = dir;
+  r.fileStem = name;
+  r.format = ext;
+  HWND h = hwnd_;
+  r.done = [h](const std::string& path) {
+    PostMessageW(h, WM_APP_SHOT, 0, (LPARAM) new std::string(path));
+  };
+  r.failed = [this](const std::string& why) {
+    if (soundOn_) playCue(false);
+    postToast("Screenshot not saved", why, true);
+  };
+  std::string err;
+  if (!screenshot::take(std::move(r), err)) {
+    wlog::warn("WolfClip: screenshot (%s) refused: %s", source, err.c_str());
+    if (c.sound_on_save) playCue(false);
+    toast("Screenshot not saved", err, true);
+  }
+}
+
 void App::restartServer() {
   serverError_.clear();
   std::string err;
@@ -411,7 +458,8 @@ void App::restartServer() {
             if (reason == "hotkey") manualClip("hotkey");  // FiveM key binding: save now
             else scheduler_.trigger(reason);
           },
-          [this] { return statusJson(); }, err)) {
+          [this] { return statusJson(); },
+          [this] { PostMessageW(hwnd_, WM_HOTKEY, kHotkeyShot, 1); }, err)) {
     serverError_ = err;
     wlog::warn("WolfClip: trigger API not started: %s", err.c_str());
   }
@@ -517,6 +565,8 @@ void App::showMenu() {
   AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(m, MF_STRING | (s.recording ? 0 : MF_GRAYED), ID_SAVE,
               widen("Save clip now\t" + cfg_.hotkey_clip).c_str());
+  AppendMenuW(m, MF_STRING, ID_SHOT,
+              widen("Take screenshot" + (cfg_.hotkey_screenshot.empty() ? "" : "\t" + cfg_.hotkey_screenshot)).c_str());
   AppendMenuW(m, MF_STRING, ID_TOGGLE,
               widen(std::string(s.armed ? "Stop recording" : "Start recording") +
                     (cfg_.hotkey_toggle.empty() ? "" : "\t" + cfg_.hotkey_toggle)).c_str());
@@ -538,6 +588,7 @@ void App::showMenu() {
 
   switch (cmd) {
     case ID_SAVE: manualClip("manual"); break;
+    case ID_SHOT: takeScreenshot("tray menu"); break;
     case ID_TOGGLE:
       engine_.setArmed(!engine_.armed());
       wlog::info("WolfClip: recording %s (tray menu)", engine_.armed() ? "on" : "off");
@@ -613,8 +664,16 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (cfg_.notify_on_save) toast("Clip saved", fileName(*path));
       return 0;
     }
+    case WM_APP_SHOT: {
+      std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
+      lastToastedClip_ = *path;
+      if (cfg_.sound_on_save) playCue(true);
+      if (cfg_.notify_on_save) toast("Screenshot saved", fileName(*path));
+      return 0;
+    }
     case WM_HOTKEY:
       if (wp == kHotkeyClip) manualClip("manual");
+      if (wp == kHotkeyShot) takeScreenshot("hotkey");
       if (wp == kHotkeyToggle) {
         engine_.setArmed(!engine_.armed());
         wlog::info("WolfClip: recording %s (hotkey %s%s)", engine_.armed() ? "on" : "off",
@@ -627,7 +686,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kTimer) {
         engine_.tick();
         checkConfigFile();
-        if (++ticks_ % 5 == 0 && (!hkOk_[0] || !hkOk_[1])) registerHotkeys(true);  // retry taken keys
+        if (++ticks_ % 5 == 0 && !allHotkeysOk()) registerHotkeys(true);  // retry taken keys
         updateTray();
       }
       return 0;

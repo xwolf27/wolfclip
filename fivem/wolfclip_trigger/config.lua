@@ -13,7 +13,7 @@ Config.Command = 'wclip'
 -- A FiveM key binding that saves a clip right away (no post-roll), as a backup
 -- to the WolfClip hotkey. It shows up in Settings > Key Bindings > FiveM as
 -- "WolfClip: save clip". Leave the default empty and pick a key there, or set
--- one here (for example 'F9'). WolfClip ignores a second save request within
+-- one here (for example 'F12'). WolfClip ignores a second save request within
 -- 1.5 s, so binding the same key in both places still gives one clip.
 Config.KeyMapping = true
 Config.KeyMappingDefault = ''

@@ -32,6 +32,7 @@ private:
   void registerHotkeys(bool quiet = false);
   void syncFallbackHook();
   void manualClip(const char* source);
+  void takeScreenshot(const char* source);
   static LRESULT CALLBACK llKeyboard(int code, WPARAM wp, LPARAM lp);
   void restartServer();
   void checkConfigFile();
@@ -60,11 +61,13 @@ private:
   std::string serverError_;
   std::string lastToastedClip_;
 
-  // Hotkeys: index 0 = save clip, 1 = start/stop.
-  bool hkOk_[2] = {false, false};
-  std::string hkWarned_[2];           // last key string we toasted about
+  // Hotkeys: index 0 = save clip, 1 = start/stop, 2 = screenshot.
+  static constexpr int kHotkeys = 3;
+  bool hkOk_[kHotkeys] = {};
+  std::string hkWarned_[kHotkeys];    // last key string we toasted about
   HHOOK llHook_ = nullptr;
-  bool llDown_[2] = {false, false};
+  bool llDown_[kHotkeys] = {};
+  bool allHotkeysOk() const { return hkOk_[0] && hkOk_[1] && hkOk_[2]; }
   int ticks_ = 0;
   std::atomic<long long> lastManualMs_{0};
 };

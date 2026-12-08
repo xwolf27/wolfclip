@@ -98,6 +98,11 @@ treats it as a failure and moves on to the next codec, so the CPU copy is never 
   the key with a low-level keyboard hook in its own process (`hotkey_fallback_hook`). Nothing is
   injected, and the key still reaches other apps.
 - On a server that runs the WolfClip resource, it also adds a game key binding, "WolfClip: save clip".
+- While WolfClip holds F11 and F12, the game does not receive those keys. If a server uses one of
+  them, pick another key in Settings.
+- Screenshots copy one frame from the GPU to RAM per keypress, the same way OBS takes screenshots.
+  The recording pipeline is not affected and stays on the GPU. The image is written to a `.part`
+  file and renamed when complete.
 - A second save request within 1.5 s is ignored, so binding the same key in two places gives one clip.
 - `GET /status` reports `"hotkey": "registered" | "fallback_hook" | "unavailable"`.
 
@@ -142,7 +147,10 @@ no restart needed:
 | `clip_dir` | empty | empty means `%USERPROFILE%\Videos\WolfClip` |
 | `post_roll_ms` | `4000` | event triggers keep recording this long before saving |
 | `merge_max_ms` | `20000` | a burst of triggers becomes one clip, extended at most this far past the first |
-| `hotkey_clip` | `F9` | saves right away (no post-roll) |
+| `hotkey_clip` | `F12` | saves right away (no post-roll) |
+| `hotkey_screenshot` | `F11` | full canvas resolution image (2560x1440 with the 1440p preset, whatever the clip scale) |
+| `screenshot_format` | `png` | `png` (lossless) or `jpg` (quality 95, much smaller) |
+| `screenshot_dir` | empty | empty means `Screenshots` inside the clip folder |
 | `hotkey_toggle` | `Ctrl+F10` | start/stop recording |
 | `port` | `47800` | bound to 127.0.0.1 only |
 | `capture_mode` | `window` | `window` matches `window_class` (GTA's `grcWindow`); `any_fullscreen` hooks whatever is fullscreen |
@@ -167,6 +175,7 @@ next clip; `game_audio_only` avoids that.
 
 ```powershell
 curl.exe -X POST http://127.0.0.1:47800/clip -d "{\"reason\":\"test\"}"
+curl.exe -X POST http://127.0.0.1:47800/screenshot
 curl.exe http://127.0.0.1:47800/status
 ```
 
@@ -188,7 +197,7 @@ rejects browser origins other than FiveM's NUI (`https://cfx-nui-*`, `nui://*`).
 
 Optional, and only for a server you run yourself. On other people's servers you cannot install it,
 and you should never add client-side scripts or mods there: that is what anti-cheat bans for.
-WolfClip does not need the resource. On any server, clip with the hotkey (F9), the tray menu, or
+WolfClip does not need the resource. On any server, clip with the hotkey (F12), screenshot with F11, the tray menu, or
 anything on your own PC that can send `POST http://127.0.0.1:47800/clip` (Stream Deck, macro keys).
 Without the resource there are no automatic clips on kills or deaths.
 
@@ -247,7 +256,7 @@ Report: any build errors (copy the first one), and these lines from the newest l
 
 1. Set `"record_only_when_hooked": false` in config.json and save. The dot turns green within a few seconds.
 2. Play a YouTube video with sound and talk into the mic for 70 seconds.
-3. Press F9. A "Clip saved" notification appears.
+3. Press F12. A "Clip saved" notification appears.
 4. Open the clip in VLC: Audio > Audio Track should list 2 tracks.
 5. Set `record_only_when_hooked` back to `true`.
 
@@ -268,7 +277,7 @@ audio tracks play, and the `WolfClip: replay buffer running with ...` log line.
    (Get-Process wolfclip).PrivateMemorySize64 / 1MB
    ```
 
-6. Press F9 and note the clip's file size.
+6. Press F12 and note the clip's file size.
 7. Repeat steps 4 to 6 with `"amf_preset": "balanced"` and then `"speed"` (edit config.json; it reloads by itself).
 
 Report: per preset, FPS average and 1% low (off vs on), CPU % from step 5, MB from step 5, clip size in MB.
@@ -302,7 +311,7 @@ whether kill and death clips saved; any NUI or CORS errors in the F8 console.
 1. Quit FiveM while WolfClip runs. About 15 s later the dot turns amber. Start FiveM again: green.
 2. With `"resolution": "auto"`, switch the game to 1920x1080. Within about 5 s `/status` shows `1920x1080`.
 3. Set `"skip_encoders": "av1_texture_amf"` in config.json. A "Encoder fallback" notification appears and the dot turns blue; `/status` shows `h265_texture_amf`. Then set it to `"av1_texture_amf,h265_texture_amf,h264_texture_amf"`: the dot turns red. Set it back to `""`.
-4. Set `clip_dir` to a folder that does not exist, press F9: the folder is created.
+4. Set `clip_dir` to a folder that does not exist, press F12: the folder is created.
 
 Report: anything that did not behave as described.
 

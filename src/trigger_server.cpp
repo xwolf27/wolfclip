@@ -52,7 +52,8 @@ std::string sanitizeReason(const std::string& in) {
 TriggerServer::TriggerServer() = default;
 TriggerServer::~TriggerServer() { stop(); }
 
-bool TriggerServer::start(int port, ClipHandler onClip, StatusHandler onStatus, std::string& err) {
+bool TriggerServer::start(int port, ClipHandler onClip, StatusHandler onStatus,
+                          ShotHandler onShot, std::string& err) {
   stop();
   svr_ = std::make_unique<httplib::Server>();
   port_ = port;
@@ -89,6 +90,11 @@ bool TriggerServer::start(int port, ClipHandler onClip, StatusHandler onStatus, 
     onClip(reason);
     res.set_content("{\"ok\":true,\"queued\":true,\"reason\":\"" + reason + "\"}",
                     "application/json");
+  });
+
+  svr->Post("/screenshot", [onShot](const httplib::Request&, httplib::Response& res) {
+    onShot();  // runs on the UI thread; the result shows as a notification
+    res.set_content("{\"ok\":true,\"queued\":true}", "application/json");
   });
 
   svr->Get("/status", [onStatus](const httplib::Request&, httplib::Response& res) {

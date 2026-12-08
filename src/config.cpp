@@ -95,9 +95,17 @@ void Config::validate() {
   // well inside the buffer.
   merge_max_ms = clampv(merge_max_ms, 0, std::max(0, buffer_seconds * 1000 - 10000));
   unsigned m, v;
-  if (!parseHotkey(hotkey_clip, m, v)) hotkey_clip = "F9";
+  if (!parseHotkey(hotkey_clip, m, v)) hotkey_clip = "F12";
+  if (!hotkey_screenshot.empty() && !parseHotkey(hotkey_screenshot, m, v)) hotkey_screenshot = "F11";
+  screenshot_format = lower(screenshot_format);
+  if (screenshot_format == "jpeg") screenshot_format = "jpg";
+  if (screenshot_format != "png" && screenshot_format != "jpg") screenshot_format = "png";
   if (!hotkey_toggle.empty() && !parseHotkey(hotkey_toggle, m, v)) hotkey_toggle = "Ctrl+F10";
   port = clampv(port, 1024, 65535);
+}
+
+std::string Config::effectiveScreenshotDir() const {
+  return screenshot_dir.empty() ? effectiveClipDir() + "/Screenshots" : screenshot_dir;
 }
 
 std::string Config::effectiveClipDir() const {
@@ -118,7 +126,8 @@ std::string Config::effectiveClipDir() const {
   X(record_only_when_hooked, bool)                                                       \
   X(buffer_seconds, int) X(buffer_max_mb, int) X(clip_dir, string)                       \
   X(filename_format, string) X(post_roll_ms, int) X(merge_max_ms, int)                   \
-  X(hotkey_clip, string) X(hotkey_toggle, string) X(hotkey_fallback_hook, bool) X(port, int) X(notify_on_save, bool) \
+  X(hotkey_clip, string) X(hotkey_toggle, string) X(hotkey_fallback_hook, bool) X(hotkey_screenshot, string) \
+  X(screenshot_format, string) X(screenshot_dir, string) X(port, int) X(notify_on_save, bool) \
   X(sound_on_save, bool) X(start_with_windows, bool) X(arm_on_launch, bool)
 
 static void setField(obs_data_t* d, const char* k, const std::string& v) { obs_data_set_string(d, k, v.c_str()); }

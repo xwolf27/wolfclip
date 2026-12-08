@@ -52,12 +52,15 @@ struct Config {
   // Clip file container: "mp4" | "mkv" | "mov". Packets are remuxed, never re-encoded.
   std::string container = "mp4";
   bool mp4_faststart = true;          // index at the front: previews and streams before full download
+  std::string screenshot_format = "png";  // "png" (lossless) | "jpg" (quality 95, smaller)
+  std::string screenshot_dir;         // empty = <clip folder>/Screenshots
 
   // Triggers.
   int post_roll_ms = 4000;            // event triggers: keep recording this long before saving
   int merge_max_ms = 20000;           // bursts merge into one clip, capped at this extension
-  std::string hotkey_clip = "F9";
+  std::string hotkey_clip = "F12";
   std::string hotkey_toggle = "Ctrl+F10";
+  std::string hotkey_screenshot = "F11";  // full canvas resolution image
   // If another app already owns a hotkey, also watch the keyboard with a
   // low-level hook in this process (no DLL, nothing injected) until the key
   // can be registered. Never blocks the key from reaching other apps.
@@ -73,6 +76,7 @@ struct Config {
   // Helpers.
   void validate();                    // clamp and normalise every field
   std::string effectiveClipDir() const;
+  std::string effectiveScreenshotDir() const;
   bool load(const std::string& path, std::string* err);
   bool save(const std::string& path, std::string* err) const;
 };
