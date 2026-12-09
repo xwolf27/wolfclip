@@ -60,10 +60,10 @@ static std::string lower(std::string s) {
 
 void Config::validate() {
   resolution = lower(resolution);
-  if (resolution != "1440p" && resolution != "1080p" && resolution != "auto") resolution = "1440p";
+  if (resolution != "2160p" && resolution != "1440p" && resolution != "1080p" && resolution != "auto") resolution = "1440p";
   if (output_scale != 100 && output_scale != 75 && output_scale != 67 && output_scale != 50)
     output_scale = 100;
-  fps = (fps >= 120) ? 120 : 60;
+  fps = fps >= 120 ? 120 : fps >= 60 ? 60 : 30;
   adapter = clampv(adapter, 0, 8);
   // "Game audio only" narrows the desktop track to the game; it reads as a
   // choice of its own, so ticking it on its own must still record the game.

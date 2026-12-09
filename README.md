@@ -16,8 +16,8 @@ happened. Built on OBS's recording engine.
 
 1. Download **WolfClip.zip** from the [latest release](https://github.com/xwolf27/wolfclip/releases/latest).
 2. Unzip the whole folder somewhere it can stay. Keep `bin`, `core` and `data` next to `WolfClip.exe`.
-3. Double-click **WolfClip.exe**. A dot appears in the tray, next to the clock.
-4. Start FiveM. When the dot turns green, it's recording.
+3. Double-click **WolfClip.exe**. A wolf icon appears in the tray, next to the clock.
+4. Start FiveM. When the icon gets a green dot, it's recording.
 5. Press **F12** to save the last 60 seconds.
 
 Clips go to `Videos\WolfClip`.
@@ -39,15 +39,15 @@ Clips go to `Videos\WolfClip`.
 You can change them in Settings. If Steam also takes screenshots with F12, change the key in Steam or
 in WolfClip. While WolfClip runs, F11, Ctrl+F10 and Ctrl+F11 don't reach the game.
 
-## Tray dot
+## Tray icon
 
-| Colour | Meaning |
-|--------|---------|
-| Green | Recording |
-| Amber | Waiting for FiveM |
-| Grey | Recording is off |
-| Blue | Recording, but with a different video format than the one chosen |
-| Red | Something is wrong. Hover over the dot to see what |
+| Badge on the wolf | Meaning |
+|-------------------|---------|
+| Green dot | Recording |
+| None | Waiting for FiveM |
+| Amber pause bars | Recording is off |
+| Blue tick (briefly) | Clip saved |
+| Red cross | Something is wrong. Hover over the icon to see what |
 
 ## Features
 
@@ -57,14 +57,14 @@ in WolfClip. While WolfClip runs, F11, Ctrl+F10 and Ctrl+F11 don't reach the gam
   can be recorded too.
 - **FiveM or desktop.** Record the game, a monitor, or switch automatically. In desktop mode everything
   on that monitor is recorded, including Discord and browser windows.
-- **Preview.** Right-click the dot, then **More > Show preview** to see what your clips will contain.
+- **Preview.** Click the icon, then **Show preview** to see what your clips will contain.
 
 ## Settings
 
-Right-click the tray dot and choose **Settings**:
+Click the tray icon and choose **Settings**:
 
-- Clip length: 30 seconds, 60 seconds or 2 minutes
-- Quality, resolution (1440p, 1080p or match the game) and 60 or 120 fps
+- Clip length: 15, 30 or 60 seconds, or 2 minutes
+- Quality, resolution (4K, 1440p, 1080p or match the game) and 30, 60 or 120 fps
 - Sound, microphone, save folder and video format (MP4, MKV or MOV)
 - Hotkeys, popup and save sound, start with Windows
 
@@ -91,7 +91,7 @@ Stream Deck and macro tools can save a clip too, with `POST http://127.0.0.1:478
 
 ## Something not working?
 
-Right-click the tray dot, choose **More > Open log folder**, and send the newest log along with what
+Click the tray icon, choose **Settings > Advanced > Open log folder**, and send the newest log along with what
 happened.
 
 ## Build it yourself

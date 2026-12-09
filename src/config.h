@@ -5,11 +5,11 @@
 #include <vector>
 
 struct Config {
-  // Video canvas. "1440p", "1080p" or "auto" (match the hooked game window).
+  // Video canvas. "2160p", "1440p", "1080p" or "auto" (match the hooked game window).
   std::string resolution = "1440p";
   // Clip output size as a percentage of the canvas (100 = no scaling pass).
   int output_scale = 100;
-  int fps = 60;                       // 60 or 120
+  int fps = 60;                       // 30, 60 or 120
   int adapter = 0;                    // D3D11 adapter index (must be the GPU the game runs on)
 
   // Encoder. codec is the preferred one; the engine falls back AV1 -> HEVC -> H.264.

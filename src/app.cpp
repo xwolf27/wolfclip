@@ -1,6 +1,9 @@
 #include "app.h"
+#include "../res/resource.h"
 #include "log.h"
 #include "screenshot.h"
+#include "svg_icon.h"
+#include "ui.h"
 
 #include <util/platform.h>
 #include <util/bmem.h>
@@ -26,15 +29,13 @@ constexpr UINT WM_APP_SAVED = WM_APP + 4;
 constexpr UINT WM_APP_SHOT = WM_APP + 5;
 constexpr UINT WM_APP_SHOW_PREVIEW = WM_APP + 6;  // sent by a second launch (main.cpp)
 constexpr UINT_PTR kTimer = 1;
+constexpr UINT_PTR kShotTimer = 2;  // screenshot once the popover is off screen
 constexpr int kHotkeyClip = 1;
 constexpr int kHotkeyToggle = 2;
 constexpr int kHotkeyShot = 3;
 constexpr int kHotkeySwitch = 4;
 constexpr UINT kTrayId = 1;
 
-enum MenuId : UINT {
-  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_SRC_GAME, ID_SRC_DESKTOP, ID_SRC_AUTO, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_OPEN_LOGS, ID_OPEN_CONFIG, ID_EXIT, ID_COPY_LAST
-};
 
 App* g_hookApp = nullptr;  // for the low-level keyboard hook callback
 
@@ -92,43 +93,19 @@ void syncAutostart(bool on) {
   }
 }
 
-// Tray icon drawn at runtime: a filled dot whose colour shows the state.
-HICON makeDotIcon(COLORREF rgb) {
-  const int n = GetSystemMetrics(SM_CXSMICON);
-  BITMAPV5HEADER bi{};
-  bi.bV5Size = sizeof(bi);
-  bi.bV5Width = n;
-  bi.bV5Height = -n;
-  bi.bV5Planes = 1;
-  bi.bV5BitCount = 32;
-  bi.bV5Compression = BI_BITFIELDS;
-  bi.bV5RedMask = 0x00FF0000;
-  bi.bV5GreenMask = 0x0000FF00;
-  bi.bV5BlueMask = 0x000000FF;
-  bi.bV5AlphaMask = 0xFF000000;
-  void* bits = nullptr;
-  HDC dc = GetDC(nullptr);
-  HBITMAP color = CreateDIBSection(dc, (BITMAPINFO*)&bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  ReleaseDC(nullptr, dc);
-  auto* px = static_cast<uint32_t*>(bits);
-  const float c = (n - 1) / 2.0f, r = n * 0.42f;
-  for (int y = 0; y < n; ++y)
-    for (int x = 0; x < n; ++x) {
-      float dx = x - c, dy = y - c;
-      float d = r - std::sqrt(dx * dx + dy * dy);  // >0 inside
-      float a = d >= 1 ? 1.f : (d <= 0 ? 0.f : d);
-      uint8_t A = (uint8_t)(a * 255);
-      // premultiplied BGRA
-      uint8_t R = (uint8_t)(GetRValue(rgb) * a), G = (uint8_t)(GetGValue(rgb) * a),
-              B = (uint8_t)(GetBValue(rgb) * a);
-      px[y * n + x] = (uint32_t)A << 24 | (uint32_t)R << 16 | (uint32_t)G << 8 | B;
-    }
-  HBITMAP mask = CreateBitmap(n, n, 1, 1, nullptr);
-  ICONINFO ii{TRUE, 0, 0, mask, color};
-  HICON ico = CreateIconIndirect(&ii);
-  DeleteObject(mask);
-  DeleteObject(color);
-  return ico;
+// Windows has separate theme settings for apps and the taskbar; the tray icon
+// follows the taskbar one. Missing value (Windows 10 default) means dark.
+bool lightTaskbar() {
+  DWORD v = 0, size = sizeof(v);
+  RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+               L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size);
+  return v != 0;
+}
+
+HICON loadTrayIcon(HINSTANCE inst, int icon) {
+  const int id = (lightTaskbar() ? IDI_TRAY_LIGHT : IDI_TRAY_DARK) + icon;
+  const int sz = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem());
+  return loadSvgIcon(inst, id, sz > 0 ? sz : GetSystemMetrics(SM_CXSMICON));
 }
 
 std::string jsonEscape(const std::string& s) {
@@ -203,6 +180,7 @@ bool App::init(std::string& err) {
   wc.lpfnWndProc = wndProc;
   wc.hInstance = inst_;
   wc.lpszClassName = L"WolfClipTray";
+  wc.hIcon = LoadIconW(inst_, MAKEINTRESOURCEW(IDI_APP));
   RegisterClassExW(&wc);
   hwnd_ = CreateWindowExW(0, wc.lpszClassName, L"WolfClip", WS_OVERLAPPED, 0, 0, 0, 0, nullptr,
                           nullptr, inst_, this);
@@ -254,6 +232,7 @@ bool App::init(std::string& err) {
 
 void App::shutdown() {
   closePreviewWindow();  // its display must go before obs_shutdown
+  closeTrayPopover();
   destroyPopup();
   if (hwnd_) {
     KillTimer(hwnd_, kTimer);
@@ -499,24 +478,6 @@ void App::setCaptureSource(const std::string& src) {
   updateTray();
 }
 
-std::string App::statusLine() {
-  EngineStatus s = engine_.status();
-  std::string t;
-  if (s.recording) {
-    t = "Recording  " + std::to_string(s.outW) + "x" + std::to_string(s.outH) + " " +
-        std::to_string(s.fps) + " fps  " + s.encoder + (s.encoderFellBack ? " (fallback)" : "") +
-        "  buffer " + std::to_string(s.bufferedSeconds) + "/" + std::to_string(s.bufferSeconds) + " s";
-  } else if (!s.armed) {
-    t = "Recording off";
-  } else {
-    t = s.lastError.empty() ? "Waiting for the game" : "Not recording: " + s.lastError;
-  }
-  t += s.view == "desktop" ? "  |  showing: desktop" : "  |  showing: FiveM";
-  if (cfg_.capture_source == "auto") t += " (auto)";
-  t += s.hooked ? "  |  game: " + s.hookedExe : "  |  game not detected";
-  return t;
-}
-
 std::string App::statusJson() {
   EngineStatus s = engine_.status();
   char buf[1024];
@@ -545,7 +506,7 @@ void App::addTrayIcon() {
   nid.uID = kTrayId;
   nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
   nid.uCallbackMessage = WM_APP_TRAY;
-  if (!icon_) icon_ = makeDotIcon(RGB(140, 140, 140));
+  if (!icon_) icon_ = loadTrayIcon(inst_, kIconIdle);
   nid.hIcon = icon_;
   wcscpy_s(nid.szTip, L"WolfClip");
   Shell_NotifyIconW(NIM_ADD, &nid);
@@ -606,14 +567,15 @@ void App::updateTray() {
   nid.hWnd = hwnd_;
   nid.uID = kTrayId;
   nid.uFlags = NIF_TIP | NIF_SHOWTIP;
-  if (state != iconState_) {
-    static const COLORREF colors[] = {RGB(140, 140, 140), RGB(230, 160, 20), RGB(40, 190, 70),
-                                      RGB(40, 120, 230), RGB(220, 50, 50)};
+  // A fallback codec still records, so it shows as ready; the popup says why.
+  static const TrayIcon icons[] = {kIconPaused, kIconIdle, kIconReady, kIconReady, kIconError};
+  const TrayIcon icon = GetTickCount64() < savedIconUntil_ ? kIconSaved : icons[state];
+  if (icon != iconState_) {
     if (icon_) DestroyIcon(icon_);
-    icon_ = makeDotIcon(colors[state]);
+    icon_ = loadTrayIcon(inst_, icon);
     nid.uFlags |= NIF_ICON;
     nid.hIcon = icon_;
-    iconState_ = state;
+    iconState_ = icon;
   }
   std::string tip;
   switch (state) {
@@ -629,6 +591,7 @@ void App::updateTray() {
   }
   copyTrunc(nid.szTip, ARRAYSIZE(nid.szTip), tip);
   Shell_NotifyIconW(NIM_MODIFY, &nid);
+  refreshTrayPopover();
 }
 
 // WolfClip's own popup (popup.cpp), not a Windows notification: those are
@@ -655,112 +618,66 @@ void App::postToast(const std::string& title, const std::string& text, bool erro
   PostMessageW(hwnd_, WM_APP_TOAST, 0, (LPARAM) new ToastMsg{title, text, error});
 }
 
-// Let the tray menu follow the Windows dark/light setting. uxtheme exports
-// SetPreferredAppMode (ordinal 135) and FlushMenuThemes (136) on Windows 10
-// 1903 and later; on older builds nothing changes and the menu stays light.
-static void allowDarkMenus() {
-  static bool done = false;
-  if (done) return;
-  done = true;
-  HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-  if (!ux) return;
-  using SetMode = int(WINAPI*)(int);
-  using Flush = void(WINAPI*)();
-  auto setMode = (SetMode)(void*)GetProcAddress(ux, MAKEINTRESOURCEA(135));
-  auto flush = (Flush)(void*)GetProcAddress(ux, MAKEINTRESOURCEA(136));
-  if (setMode) setMode(1 /* AllowDark */);
-  if (flush) flush();
+TrayState App::trayState() {
+  EngineStatus s = engine_.status();
+  const std::string dot = " \xC2\xB7 ";
+  const std::string src = cfg_.capture_source == "desktop" ? "Desktop"
+                          : cfg_.capture_source == "auto"  ? "Auto (FiveM)" : "FiveM";
+  const std::string srcShort = cfg_.capture_source == "desktop" ? "Desktop"
+                               : cfg_.capture_source == "auto"  ? "Auto" : "FiveM";
+  const std::string length = cfg_.buffer_seconds % 60 == 0 && cfg_.buffer_seconds >= 120
+                                 ? std::to_string(cfg_.buffer_seconds / 60) + "m"
+                                 : std::to_string(cfg_.buffer_seconds) + "s";
+  TrayState t;
+  std::string status, state;
+  if (s.recording) {
+    status = "Recording" + dot + src + dot + std::to_string(s.outH) + "p" + std::to_string(s.fps);
+    state = "Ready";
+    t.dot = GetTickCount64() < savedIconUntil_ ? ui::kSaved : ui::kReady;
+  } else if (!s.armed) {
+    status = "Recording off" + dot + src;
+    state = "Off";
+    t.dot = ui::kPaused;
+  } else if (!s.lastError.empty()) {
+    // The full text is behind "Details" in the preview window.
+    status = s.lastError.find("encoder") != std::string::npos ? "No GPU encoder available"
+                                                              : "Not recording: " + s.lastError;
+    state = "Error";
+    t.dot = ui::kRecording;
+  } else {
+    status = "Waiting for game" + dot + src;
+    state = "Waiting";
+    t.dot = ui::kReady;
+  }
+  t.status = widen(status);
+  t.shortState = widen(state + dot + srcShort);
+  t.clipBadge = widen(cfg_.hotkey_clip.empty() ? length : length + dot + cfg_.hotkey_clip);
+  t.shotKey = widen(cfg_.hotkey_screenshot);
+  t.toggleKey = widen(cfg_.hotkey_toggle);
+  t.source = widen(src);
+  t.canSave = s.recording;
+  t.canCopy = !lastToastedClip_.empty();
+  t.armed = s.armed;
+  return t;
 }
 
-void App::showMenu() {
-  EngineStatus s = engine_.status();
-  allowDarkMenus();
-  auto withKey = [](const std::string& label, const std::string& key) {
-    return widen(key.empty() ? label : label + "\t" + key);
-  };
-  const std::string where = cfg_.capture_source == "desktop" ? "Desktop"
-                            : cfg_.capture_source == "auto"  ? "Auto" : "FiveM";
-  const std::string length = cfg_.buffer_seconds % 60 == 0 && cfg_.buffer_seconds >= 120
-                                 ? std::to_string(cfg_.buffer_seconds / 60) + " min"
-                                 : std::to_string(cfg_.buffer_seconds) + " s";
-
-  HMENU m = CreatePopupMenu();
-  // Status line, e.g. "Recording FiveM  ·  1440p 60 fps".
-  std::string head = s.recording ? "Recording " + where + "  \xC2\xB7  " + std::to_string(s.outH) + "p " +
-                                       std::to_string(s.fps) + " fps"
-                     : !s.armed ? "Recording is off"
-                     : "Waiting for the game";
-  AppendMenuW(m, MF_STRING | MF_GRAYED, 0, widen(head).c_str());
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING | (s.recording ? 0 : MF_GRAYED), ID_SAVE,
-              withKey("Save clip (last " + length + ")", cfg_.hotkey_clip).c_str());
-  AppendMenuW(m, MF_STRING, ID_SHOT, withKey("Take screenshot", cfg_.hotkey_screenshot).c_str());
-  AppendMenuW(m, MF_STRING | (lastToastedClip_.empty() ? MF_GRAYED : 0), ID_COPY_LAST, L"Copy last clip");
-  AppendMenuW(m, MF_STRING, ID_OPEN_CLIPS, L"Open clips folder");
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-
-  HMENU src = CreatePopupMenu();
-  AppendMenuW(src, MF_STRING, ID_SRC_GAME, L"FiveM");
-  AppendMenuW(src, MF_STRING, ID_SRC_DESKTOP, L"Desktop");
-  AppendMenuW(src, MF_STRING, ID_SRC_AUTO, L"Auto (FiveM when running)");
-  CheckMenuRadioItem(src, ID_SRC_GAME, ID_SRC_AUTO,
-                     where == "Desktop" ? ID_SRC_DESKTOP : where == "Auto" ? ID_SRC_AUTO : ID_SRC_GAME,
-                     MF_BYCOMMAND);
-  AppendMenuW(m, MF_POPUP, (UINT_PTR)src, widen("Record: " + where).c_str());
-  AppendMenuW(m, MF_STRING, ID_TOGGLE,
-              withKey(s.armed ? "Stop recording" : "Start recording", cfg_.hotkey_toggle).c_str());
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-
-  AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Settings");
-  HMENU more = CreatePopupMenu();
-  AppendMenuW(more, MF_STRING, ID_PREVIEW, L"Show preview");
-  AppendMenuW(more, MF_STRING, ID_OPEN_CONFIG, L"Edit config.json");
-  AppendMenuW(more, MF_STRING, ID_OPEN_LOGS, L"Open log folder");
-  AppendMenuW(m, MF_POPUP, (UINT_PTR)more, L"More");
-  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit WolfClip");
-  SetMenuDefaultItem(m, ID_SAVE, FALSE);
-
-  POINT pt;
-  GetCursorPos(&pt);
-  // Open the menu next to the taskbar instead of over it: upward from a
-  // bottom taskbar, downward from a top one.
-  UINT align = TPM_LEFTALIGN | TPM_BOTTOMALIGN;
-  MONITORINFO mi{sizeof(mi)};
-  if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) {
-    if (pt.y >= mi.rcWork.bottom) pt.y = mi.rcWork.bottom;
-    else if (pt.y < mi.rcWork.top) { pt.y = mi.rcWork.top; align = TPM_LEFTALIGN | TPM_TOPALIGN; }
-    if (pt.x >= mi.rcWork.right) pt.x = mi.rcWork.right;
-    else if (pt.x < mi.rcWork.left) pt.x = mi.rcWork.left;
-  }
-  SetForegroundWindow(hwnd_);
-  UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | align, pt.x, pt.y, 0,
-                            hwnd_, nullptr);
-  DestroyMenu(m);
-  PostMessageW(hwnd_, WM_NULL, 0, 0);
-
+void App::trayCommand(UINT cmd) {
   switch (cmd) {
     case ID_SAVE: manualClip("manual"); break;
-    case ID_SHOT: takeScreenshot("tray menu"); break;
+    // Give Windows a moment to take the popover off screen, or desktop mode records it.
+    case ID_SHOT: SetTimer(hwnd_, kShotTimer, 200, nullptr); break;
     case ID_PREVIEW: showPreviewWindow(*this); break;
-    case ID_SRC_GAME: setCaptureSource("game"); break;
-    case ID_SRC_DESKTOP: setCaptureSource("desktop"); break;
-    case ID_SRC_AUTO: setCaptureSource("auto"); break;
+    case ID_CYCLE_SOURCE:
+      setCaptureSource(cfg_.capture_source == "auto" ? "game" : cfg_.capture_source == "game" ? "desktop" : "auto");
+      break;
     case ID_TOGGLE:
       engine_.setArmed(!engine_.armed());
-      wlog::info("WolfClip: recording %s (tray menu)", engine_.armed() ? "on" : "off");
+      wlog::info("WolfClip: recording %s (tray)", engine_.armed() ? "on" : "off");
       updateTray();
       break;
     case ID_OPEN_CLIPS: openClipsFolder(false); break;
     case ID_COPY_LAST: copyLastClip(); break;
     case ID_SETTINGS: showSettingsDialog(*this); break;
-    case ID_OPEN_CONFIG:
-      ShellExecuteW(nullptr, L"open", L"notepad.exe", widen("\"" + paths::configFile() + "\"").c_str(),
-                    nullptr, SW_SHOWNORMAL);
-      break;
-    case ID_OPEN_LOGS:
-      ShellExecuteW(nullptr, L"open", widen(paths::logDir()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-      break;
     case ID_EXIT: PostQuitMessage(0); break;
   }
 }
@@ -797,11 +714,23 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   switch (msg) {
+    case WM_SETTINGCHANGE:  // taskbar switched between light and dark
+      if (lp && std::wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+        iconState_ = -1;
+        updateTray();
+      }
+      break;
     case WM_APP_TRAY:
       switch (LOWORD(lp)) {
-        case WM_CONTEXTMENU:
-        case WM_RBUTTONUP: showMenu(); break;
-        case WM_LBUTTONDBLCLK: openClipsFolder(false); break;
+        case NIN_SELECT:       // left click
+        case NIN_KEYSELECT:    // keyboard
+        case WM_CONTEXTMENU: {  // right click
+          NOTIFYICONIDENTIFIER id{sizeof(id)};
+          id.hWnd = hwnd_;
+          id.uID = kTrayId;
+          toggleTrayPopover(*this, id, LOWORD(lp) == NIN_KEYSELECT);
+          break;
+        }
         case NIN_BALLOONUSERCLICK: openClipsFolder(true); break;
       }
       return 0;
@@ -818,6 +747,8 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_SAVED: {
       std::unique_ptr<std::string> path(reinterpret_cast<std::string*>(lp));
       lastToastedClip_ = *path;
+      savedIconUntil_ = GetTickCount64() + 2500;
+      updateTray();
       if (cfg_.sound_on_save) playCue(true);
       if (!engine_.clipHadSound()) {
         // Notify even with notify_on_save off: a silent clip is worth knowing about.
@@ -856,6 +787,10 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     case WM_TIMER:
+      if (wp == kShotTimer) {
+        KillTimer(hwnd_, kShotTimer);
+        takeScreenshot("tray");
+      }
       if (wp == kTimer) {
         engine_.tick();
         checkConfigFile();

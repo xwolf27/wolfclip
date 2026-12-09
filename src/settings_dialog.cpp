@@ -1,24 +1,19 @@
-// Settings window built from plain Win32 controls (no resource script needed),
-// drawn in WolfClip's dark style: the same colours as the clip popup.
+// Settings window: a frameless, dark, two-pane window drawn to WolfClip's
+// design, built from plain Win32 controls (no resource script needed).
 // Everything not shown here is still editable in config.json.
 #include "app.h"
+#include "../res/resource.h"
+#include "svg_icon.h"
+#include "ui.h"
 
 #include <commctrl.h>
-#include <dwmapi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <string>
 #include <vector>
-
-// GDI+ uses min/max, which NOMINMAX removes.
-namespace Gdiplus {
-using std::max;
-using std::min;
-}  // namespace Gdiplus
-#include <objidl.h>
-#include <gdiplus.h>
 
 namespace {
 
@@ -28,152 +23,107 @@ namespace {
 enum Ctl : int {
   C_SOURCE = 200, C_LENGTH, C_QUALITY, C_RES, C_FPS, C_SOUNDSRC, C_MIC, C_MIXED,
   C_HK_CLIP, C_HK_SHOT, C_HK_TOGGLE, C_HK_SWITCH, C_DIR, C_BROWSE, C_CONTAINER, C_SHOTFMT,
-  C_TOAST, C_SOUND, C_AUTOSTART, C_ARM, C_CONFIG, C_SAVE, C_CANCEL
+  C_TOAST, C_SOUND, C_AUTOSTART, C_ARM, C_CONFIG, C_SAVE, C_CANCEL, C_MIN, C_MAX, C_CLOSE,
+  C_LOGS,
+  C_NAV = 240  // + page number
 };
+constexpr UINT kChanged = 0x7001;  // WM_COMMAND code from our own controls
+constexpr UINT kRoundList = WM_APP + 20;  // posted once a drop-down list has its size
 
 struct Opt { const wchar_t* label; const char* value; };
-const std::vector<Opt> kSource = {{L"FiveM", "game"}, {L"Desktop", "desktop"}, {L"Auto (FiveM if running)", "auto"}};
+const std::vector<Opt> kSource = {{L"Auto (FiveM if running)", "auto"}, {L"Game capture only", "game"}, {L"Desktop display", "desktop"}};
 // Every save writes the whole buffer, so the clip length is the buffer length.
-// RAM use is about one clip: roughly 100 / 190 / 380 MB at 1440p60 AV1.
-const std::vector<Opt> kLength = {{L"Last 30 seconds", "30"}, {L"Last 60 seconds", "60"}, {L"Last 2 minutes", "120"}};
+// RAM use is about one clip: roughly 50 / 100 / 190 / 380 MB at 1440p60 AV1.
+const std::vector<Opt> kLength = {{L"15s", "15"}, {L"30s", "30"}, {L"60s", "60"}, {L"2m", "120"}};
 // CQP levels. Lower is sharper and bigger.
-const std::vector<Opt> kQuality = {{L"Best (larger files)", "18"}, {L"High", "22"}, {L"Smaller files", "28"}};
-const std::vector<Opt> kRes = {{L"2560 x 1440", "1440p"}, {L"1920 x 1080", "1080p"}, {L"Match the game", "auto"}};
-const std::vector<Opt> kFps = {{L"60 fps", "60"}, {L"120 fps", "120"}};
+const std::vector<Opt> kQuality = {{L"Standard", "28"}, {L"High", "22"}, {L"Ultra", "18"}};
+const std::vector<Opt> kRes = {{L"Match the game", "auto"}, {L"3840 × 2160 (4K)", "2160p"},
+                               {L"2560 × 1440", "1440p"}, {L"1920 × 1080", "1080p"}};
+const std::vector<Opt> kFps = {{L"30 fps", "30"}, {L"60 fps", "60"}, {L"120 fps", "120"}};
 // Which PC sound goes in the clip. Maps onto desktop_audio and
 // game_audio_only: game = both on, all = desktop only, none = both off.
-const std::vector<Opt> kSoundSrc = {{L"Game only", "game"}, {L"Everything on the PC", "all"}, {L"None", "none"}};
-const std::vector<Opt> kContainer = {{L"MP4", "mp4"}, {L"MKV (survives a PC crash)", "mkv"}, {L"MOV", "mov"}};
-const std::vector<Opt> kShotFmt = {{L"PNG", "png"}, {L"JPG (smaller)", "jpg"}};
+const std::vector<Opt> kSoundSrc = {{L"Game only", "game"}, {L"All desktop audio", "all"}, {L"Muted", "none"}};
+const std::vector<Opt> kContainer = {{L"MP4", "mp4"}, {L"MOV", "mov"}, {L"MKV", "mkv"}};
+const std::vector<Opt> kShotFmt = {{L"PNG", "png"}, {L"JPG", "jpg"}};
 
-// ---- Look ----
+// ---- Pages ----
 
-constexpr COLORREF kBg = RGB(32, 32, 32);
-constexpr COLORREF kCard = RGB(43, 43, 43);
-constexpr COLORREF kCardLine = RGB(53, 53, 53);
-constexpr COLORREF kInput = RGB(55, 55, 55);
-constexpr COLORREF kInputHot = RGB(64, 64, 64);
-constexpr COLORREF kInputDown = RGB(48, 48, 48);
-constexpr COLORREF kInputLine = RGB(70, 70, 70);
-constexpr COLORREF kList = RGB(44, 44, 44);
-constexpr COLORREF kText = RGB(240, 240, 240);
-constexpr COLORREF kDim = RGB(160, 160, 160);
-constexpr COLORREF kOff = RGB(105, 105, 105);
-constexpr COLORREF kAccent = RGB(60, 190, 100);  // the popup's "saved" green
-constexpr COLORREF kAccentHot = RGB(80, 204, 118);
-constexpr COLORREF kAccentDown = RGB(50, 165, 86);
-constexpr COLORREF kOnAccent = RGB(16, 16, 16);
-constexpr COLORREF kNone = 0xFFFFFFFF;
+enum class Kind { Combo, Segmented, Toggle, Key, Folder, Button };
+struct Row {
+  const wchar_t* label;
+  const wchar_t* sub;  // may be null
+  Kind kind;
+  int id;
+};
+struct Page {
+  const wchar_t* name;
+  ui::Icon icon;
+  const wchar_t* desc;
+  const wchar_t* card;
+  std::vector<Row> rows;
+};
+
+const std::vector<Page>& pages() {
+  static const std::vector<Page> p = {
+      {L"Capture", ui::Icon::Video, L"Configure recording source, clip duration, and video performance.", L"Recording",
+       {{L"Capture mode", nullptr, Kind::Combo, C_SOURCE},
+        {L"Clip length", nullptr, Kind::Segmented, C_LENGTH},
+        {L"Frame rate", nullptr, Kind::Segmented, C_FPS},
+        {L"Resolution", nullptr, Kind::Combo, C_RES},
+        {L"Quality", nullptr, Kind::Combo, C_QUALITY}}},
+      {L"Audio", ui::Icon::Mic, L"Choose which audio sources are captured in your clips.", L"Audio Sources",
+       {{L"PC sound", nullptr, Kind::Combo, C_SOUNDSRC},
+        {L"Record microphone", L"Captures your default Windows microphone input.", Kind::Toggle, C_MIC},
+        {L"Mix PC sound and mic on track 1", L"Combine game audio and microphone into a single audio track.",
+         Kind::Toggle, C_MIXED}}},
+      {L"Hotkeys", ui::Icon::Keyboard, L"Click a shortcut and press a new key combination. Backspace clears it.",
+       L"Global Shortcuts",
+       {{L"Save clip", nullptr, Kind::Key, C_HK_CLIP},
+        {L"Screenshot", nullptr, Kind::Key, C_HK_SHOT},
+        {L"Start / stop recording", nullptr, Kind::Key, C_HK_TOGGLE},
+        {L"Switch FiveM / desktop", nullptr, Kind::Key, C_HK_SWITCH}}},
+      {L"Storage", ui::Icon::Folder, L"Choose where WolfClip saves clips and screenshots.", L"Files",
+       {{L"Save to", nullptr, Kind::Folder, C_DIR},
+        {L"Video format", nullptr, Kind::Combo, C_CONTAINER},
+        {L"Screenshots", nullptr, Kind::Combo, C_SHOTFMT}}},
+      {L"General", ui::Icon::Gear, L"Startup behavior and clip confirmation feedback.", L"Behavior",
+       {{L"Show a popup when a clip is saved", L"Display a brief corner toast after capturing a clip.", Kind::Toggle, C_TOAST},
+        {L"Play a sound when a clip is saved", L"Subtle audio chime confirming capture succeeded.", Kind::Toggle, C_SOUND},
+        {L"Start WolfClip with Windows", nullptr, Kind::Toggle, C_AUTOSTART},
+        {L"Start recording when WolfClip starts", nullptr, Kind::Toggle, C_ARM}}},
+      {L"Advanced", ui::Icon::Sliders, L"Direct access to encoder, bitrate, and raw configuration.", L"Configuration",
+       {{L"Codec, bitrate and more", L"Edit raw encoder flags directly in config.json.", Kind::Button, C_CONFIG},
+        {L"Log files", L"What WolfClip did and why, for troubleshooting.", Kind::Button, C_LOGS}}},
+  };
+  return p;
+}
+
+// Design size and the fixed parts of it, in 96-dpi pixels.
+constexpr int kW = 900, kH = 620, kTitleH = 36, kSideW = 224, kFooterH = 58, kPadX = 32;
 
 App* g_app = nullptr;
 HWND g_wnd = nullptr;
-HFONT g_font = nullptr, g_bold = nullptr, g_title = nullptr, g_small = nullptr;
-HBRUSH g_bgBrush = nullptr, g_cardBrush = nullptr, g_inputBrush = nullptr, g_listBrush = nullptr;
-// What the Length and Quality boxes showed on open. If the user leaves them,
-// config values that are not one of the three choices (set in config.json)
-// are kept instead of being rounded.
+ui::Fonts g_fonts{};
+
+HBRUSH g_canvasBrush = nullptr, g_listBrush = nullptr;
+float g_scale = 1;
+int g_page = 0;
+bool g_dirty = false, g_ready = false;
+// What Clip length and Quality showed on open. If the user leaves them, config
+// values that are not one of the choices (set in config.json) are kept instead
+// of being rounded.
 int g_lengthShown = -1, g_qualityShown = -1;
 
-// Text and card backgrounds the window paints itself.
-struct Label { std::wstring text; RECT r; HFONT font; COLORREF color; };
-std::vector<RECT> g_cards;
-std::vector<Label> g_labels;
-RECT g_dirBox{};
+// Filled by layout() for painting.
+struct RowBox { RECT r; const Row* row; };
+std::vector<RowBox> g_rows;
+RECT g_card{}, g_dirBox{}, g_pill{};
 
-int S(int v) { return MulDiv(v, (int)GetDpiForSystem(), 96); }
-RECT box(int x, int y, int w, int h) { return {S(x), S(y), S(x + w), S(y + h)}; }
+int S(float v) { return (int)(v * g_scale + 0.5f); }
 
-Gdiplus::Color gc(COLORREF c) { return Gdiplus::Color(255, GetRValue(c), GetGValue(c), GetBValue(c)); }
-
-void smooth(Gdiplus::Graphics& g) {
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+void changed(HWND control) {
+  SendMessageW(GetParent(control), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(control), kChanged), (LPARAM)control);
 }
-
-void roundPath(Gdiplus::GraphicsPath& p, const RECT& r, float radius) {
-  const float x = (float)r.left, y = (float)r.top;
-  const float w = (float)(r.right - r.left - 1), h = (float)(r.bottom - r.top - 1);
-  const float d = std::min(radius * 2, std::min(w, h));
-  p.AddArc(x, y, d, d, 180, 90);
-  p.AddArc(x + w - d, y, d, d, 270, 90);
-  p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-  p.AddArc(x, y + h - d, d, d, 90, 90);
-  p.CloseFigure();
-}
-
-// Anti-aliased rounded rectangle. fill or line may be kNone.
-void roundRect(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF line = kNone) {
-  Gdiplus::Graphics g(dc);
-  smooth(g);
-  Gdiplus::GraphicsPath p;
-  roundPath(p, r, (float)radius);
-  if (fill != kNone) {
-    Gdiplus::SolidBrush b(gc(fill));
-    g.FillPath(&b, &p);
-  }
-  if (line != kNone) {
-    Gdiplus::Pen pen(gc(line), 1.0f);
-    g.DrawPath(&pen, &p);
-  }
-}
-
-void circle(HDC dc, float cx, float cy, float radius, COLORREF c) {
-  Gdiplus::Graphics g(dc);
-  smooth(g);
-  Gdiplus::SolidBrush b(gc(c));
-  g.FillEllipse(&b, cx - radius, cy - radius, radius * 2, radius * 2);
-}
-
-void chevron(HDC dc, int cx, int cy, COLORREF c) {
-  Gdiplus::Graphics g(dc);
-  smooth(g);
-  Gdiplus::Pen pen(gc(c), S(10) / 7.0f);
-  pen.SetLineJoin(Gdiplus::LineJoinRound);
-  pen.SetStartCap(Gdiplus::LineCapRound);
-  pen.SetEndCap(Gdiplus::LineCapRound);
-  const float s = (float)S(4), x = (float)cx, y = (float)cy;
-  Gdiplus::PointF pts[] = {Gdiplus::PointF(x - s, y - s / 2), Gdiplus::PointF(x, y + s / 2),
-                           Gdiplus::PointF(x + s, y - s / 2)};
-  g.DrawLines(&pen, pts, 3);
-}
-
-void drawText(HDC dc, const std::wstring& s, RECT r, HFONT f, COLORREF c, UINT align = DT_LEFT) {
-  SetBkMode(dc, TRANSPARENT);
-  HGDIOBJ old = SelectObject(dc, f);
-  SetTextColor(dc, c);
-  DrawTextW(dc, s.c_str(), -1, &r, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-  SelectObject(dc, old);
-}
-
-int textHeight(HFONT f) {
-  HDC dc = GetDC(nullptr);
-  HGDIOBJ old = SelectObject(dc, f);
-  TEXTMETRICW tm{};
-  GetTextMetricsW(dc, &tm);
-  SelectObject(dc, old);
-  ReleaseDC(nullptr, dc);
-  return tm.tmHeight;
-}
-
-// Paints into a memory bitmap and copies it out at the end, so nothing flickers.
-// r must start at 0,0 (a client rect).
-struct Buffer {
-  HDC target, dc;
-  HBITMAP bmp;
-  HGDIOBJ old;
-  RECT r;
-  Buffer(HDC t, const RECT& rc) : target(t), r(rc) {
-    dc = CreateCompatibleDC(t);
-    bmp = CreateCompatibleBitmap(t, std::max<LONG>(1, r.right), std::max<LONG>(1, r.bottom));
-    old = SelectObject(dc, bmp);
-  }
-  ~Buffer() {
-    BitBlt(target, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-  }
-};
 
 // Hover state for the controls we draw ourselves.
 bool isHot(HWND h) { return GetPropW(h, L"wolfclip.hot") != nullptr; }
@@ -192,10 +142,31 @@ void trackHover(HWND h, UINT m) {
   }
 }
 
-LRESULT CALLBACK hoverProc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+// The switch slides for 150 ms. The property holds the knob position, 0..10,
+// plus one so that "not animating" can be told from position 0.
+constexpr wchar_t kSlide[] = L"wolfclip.slide";
+constexpr UINT_PTR kSlideTimer = 3;
+
+LRESULT CALLBACK buttonProc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
   trackHover(h, m);
   if (m == WM_ERASEBKGND) return 1;
-  if (m == WM_NCDESTROY) RemoveWindowSubclass(h, hoverProc, 1);
+  if (m == WM_TIMER && wp == kSlideTimer) {
+    const int target = GetWindowLongPtrW(h, GWLP_USERDATA) ? 10 : 0;
+    int at = (int)(INT_PTR)GetPropW(h, kSlide) - 1;
+    at += target > at ? 1 : target < at ? -1 : 0;
+    if (at == target) {
+      KillTimer(h, kSlideTimer);
+      RemovePropW(h, kSlide);
+    } else {
+      SetPropW(h, kSlide, (HANDLE)(INT_PTR)(at + 1));
+    }
+    InvalidateRect(h, nullptr, FALSE);
+    return 0;
+  }
+  if (m == WM_NCDESTROY) {
+    RemovePropW(h, kSlide);
+    RemoveWindowSubclass(h, buttonProc, 1);
+  }
   return DefSubclassProc(h, m, wp, lp);
 }
 
@@ -204,18 +175,20 @@ LRESULT CALLBACK hoverProc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR, DWORD
 void paintCombo(HWND h, HDC target) {
   RECT r;
   GetClientRect(h, &r);
-  Buffer b(target, r);
-  FillRect(b.dc, &r, g_cardBrush);
+  ui::Buffer b(target, r);
+  ui::fill(b.dc, r, ui::kCard);
   const bool dropped = SendMessageW(h, CB_GETDROPPEDSTATE, 0, 0) != 0;
   const bool focus = GetFocus() == h, on = IsWindowEnabled(h) != FALSE;
-  roundRect(b.dc, r, S(5), isHot(h) || dropped ? kInputHot : kInput, focus || dropped ? kAccent : kInputLine);
+  ui::roundRect(b.dc, r, S(8), isHot(h) || dropped ? ui::kHover : ui::kElevated,
+                focus || dropped ? ui::kFocus : isHot(h) ? ui::kLineStrong : ui::kLine);
   const int i = (int)SendMessageW(h, CB_GETCURSEL, 0, 0);
   if (i >= 0 && SendMessageW(h, CB_GETLBTEXTLEN, i, 0) < 255) {
     wchar_t buf[256] = {};
     SendMessageW(h, CB_GETLBTEXT, i, (LPARAM)buf);
-    drawText(b.dc, buf, {r.left + S(11), r.top, r.right - S(30), r.bottom}, g_font, on ? kText : kOff);
+    ui::text(b.dc, buf, {r.left + S(12), r.top, r.right - S(30), r.bottom}, g_fonts.text, on ? ui::kText : ui::kMuted);
   }
-  chevron(b.dc, r.right - S(16), (r.top + r.bottom) / 2, on ? kDim : kOff);
+  const int top = (r.top + r.bottom - S(14)) / 2;
+  ui::icon(b.dc, ui::Icon::ChevronDown, {r.right - S(24), top, r.right - S(10), top + S(14)}, on ? ui::kDim : ui::kMuted, 2);
 }
 
 LRESULT CALLBACK comboProc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
@@ -253,14 +226,12 @@ void drawComboItem(const DRAWITEMSTRUCT* di) {
   if (di->itemID == (UINT)-1) return;
   const RECT r = di->rcItem;
   const bool sel = (di->itemState & ODS_SELECTED) != 0;
-  HBRUSH br = CreateSolidBrush(sel ? kInputHot : kList);
-  FillRect(di->hDC, &r, br);
-  DeleteObject(br);
-  if (sel) roundRect(di->hDC, {r.left + S(3), r.top + S(8), r.left + S(6), r.bottom - S(8)}, S(2), kAccent);
+  ui::fill(di->hDC, r, sel ? ui::kHover : ui::kElevated);
+  if (sel) ui::fill(di->hDC, {r.left + S(3), r.top + S(8), r.left + S(5), r.bottom - S(8)}, ui::kText);
   if (SendMessageW(di->hwndItem, CB_GETLBTEXTLEN, di->itemID, 0) < 255) {
     wchar_t buf[256] = {};
     SendMessageW(di->hwndItem, CB_GETLBTEXT, di->itemID, (LPARAM)buf);
-    drawText(di->hDC, buf, {r.left + S(13), r.top, r.right - S(6), r.bottom}, g_font, kText);
+    ui::text(di->hDC, buf, {r.left + S(12), r.top, r.right - S(6), r.bottom}, g_fonts.text, ui::kText);
   }
 }
 
@@ -299,27 +270,25 @@ std::string keyBoxValue(HWND h) {
 void paintKeyBox(HWND h, HDC target) {
   RECT r;
   GetClientRect(h, &r);
-  Buffer b(target, r);
-  FillRect(b.dc, &r, g_cardBrush);
+  ui::Buffer b(target, r);
+  ui::fill(b.dc, r, ui::kCard);
   const bool focus = GetFocus() == h;
-  roundRect(b.dc, r, S(5), isHot(h) ? kInputHot : kInput, focus ? kAccent : kInputLine);
+  const COLORREF fill = focus ? ui::mix(ui::kCard, ui::kText, 0.08f) : isHot(h) ? ui::kHover : ui::kElevated;
+  ui::roundRect(b.dc, r, S(8), fill, focus ? ui::kText : isHot(h) ? ui::kLineStrong : ui::kLine);
   std::wstring s = widen(keyBoxValue(h));
-  COLORREF c = kText;
+  COLORREF c = ui::kText;
   if (focus) {
     if (unsigned m = heldMods()) {
       s = widen(formatHotkey(m, 'A'));  // "Ctrl+Shift+A" -> "Ctrl+Shift+..."
-      s = s.substr(0, s.size() - 1) + L"…";
-      c = kDim;
-    } else if (s.empty()) {
-      s = L"Press a key";
-      c = kDim;
+      s = s.substr(0, s.size() - 1) + L"\u2026";
+    } else {
+      s = L"Press keys\u2026";
     }
-    drawText(b.dc, L"Backspace clears", {r.left, r.top, r.right - S(10), r.bottom}, g_small, kOff, DT_RIGHT);
   } else if (s.empty()) {
     s = L"Not set";
-    c = kOff;
+    c = ui::kMuted;
   }
-  drawText(b.dc, s, {r.left + S(11), r.top, r.right - S(10), r.bottom}, g_font, c);
+  ui::text(b.dc, s, r, g_fonts.mono, c, DT_CENTER);
 }
 
 LRESULT CALLBACK keyBoxProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -335,8 +304,12 @@ LRESULT CALLBACK keyBoxProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYDOWN: {
       const unsigned vk = (unsigned)wp, mods = heldMods();
       if (!isModifierKey(vk)) {
-        if ((vk == VK_BACK || vk == VK_DELETE) && !mods) keyBoxSet(h, 0, 0);
-        else if (!formatHotkey(mods, vk).empty()) keyBoxSet(h, mods, vk);
+        const bool clear = (vk == VK_BACK || vk == VK_DELETE) && !mods;
+        if (clear || !formatHotkey(mods, vk).empty()) {
+          keyBoxSet(h, clear ? 0 : mods, clear ? 0 : vk);
+          changed(h);
+          SetFocus(GetParent(h));  // done, as in the design
+        }
       }
       InvalidateRect(h, nullptr, FALSE);
       return 0;
@@ -371,6 +344,113 @@ LRESULT CALLBACK keyBoxProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(h, m, wp, lp);
 }
 
+// ---- Segmented pills: one choice of a few, all visible ----
+
+constexpr wchar_t kSegClass[] = L"WolfClipSegmented";
+struct Seg {
+  std::vector<std::wstring> items;
+  std::vector<RECT> r;
+  int sel = 0, hot = -1;
+};
+Seg* seg(HWND h) { return reinterpret_cast<Seg*>(GetWindowLongPtrW(h, GWLP_USERDATA)); }
+
+int segIndex(HWND parent, int id) { return seg(GetDlgItem(parent, id))->sel; }
+
+void segSelect(HWND h, int i) {
+  Seg* s = seg(h);
+  if (i < 0 || i >= (int)s->items.size() || i == s->sel) return;
+  s->sel = i;
+  InvalidateRect(h, nullptr, FALSE);
+  changed(h);
+}
+
+// Fills the control and returns the width it needs.
+int segFill(HWND h, const std::vector<Opt>& opts, const std::string& cur) {
+  Seg* s = seg(h);
+  s->items.clear();
+  s->r.clear();
+  HDC dc = GetDC(h);
+  int x = S(4);
+  for (size_t i = 0; i < opts.size(); ++i) {
+    const int w = ui::textWidth(dc, opts[i].label, g_fonts.bold) + S(24);
+    s->items.push_back(opts[i].label);
+    s->r.push_back({x, S(4), x + w, S(31)});
+    x += w + S(2);
+    if (cur == opts[i].value) s->sel = (int)i;
+  }
+  ReleaseDC(h, dc);
+  return x - S(2) + S(4);
+}
+
+LRESULT CALLBACK segProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  Seg* s = seg(h);
+  auto at = [&](LPARAM p) {
+    const POINT pt{GET_X_LPARAM(p), GET_Y_LPARAM(p)};
+    for (size_t i = 0; i < s->r.size(); ++i)
+      if (PtInRect(&s->r[i], pt)) return (int)i;
+    return -1;
+  };
+  switch (m) {
+    case WM_NCCREATE:
+      SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR) new Seg);
+      break;
+    case WM_NCDESTROY:
+      delete s;
+      SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+      break;
+    case WM_GETDLGCODE:
+      return DLGC_WANTARROWS;
+    case WM_KEYDOWN:
+      if (wp == VK_LEFT || wp == VK_UP) segSelect(h, s->sel - 1);
+      if (wp == VK_RIGHT || wp == VK_DOWN) segSelect(h, s->sel + 1);
+      return 0;
+    case WM_LBUTTONDOWN:
+      SetFocus(h);
+      segSelect(h, at(lp));
+      return 0;
+    case WM_MOUSEMOVE: {
+      const int i = at(lp);
+      if (i != s->hot) {
+        s->hot = i;
+        InvalidateRect(h, nullptr, FALSE);
+      }
+      TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
+      TrackMouseEvent(&t);
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      s->hot = -1;
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+      InvalidateRect(h, nullptr, FALSE);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC target = BeginPaint(h, &ps);
+      {
+        RECT r;
+        GetClientRect(h, &r);
+        ui::Buffer b(target, r);
+        ui::fill(b.dc, r, ui::kCard);
+        ui::roundRect(b.dc, r, S(9), ui::kCanvas, GetFocus() == h ? ui::kLineStrong : ui::kLine);
+        for (int i = 0; i < (int)s->items.size(); ++i) {
+          const bool on = i == s->sel;
+          if (on) ui::roundRect(b.dc, s->r[i], S(6), ui::kAccent);
+          ui::text(b.dc, s->items[i], s->r[i], on ? g_fonts.bold : g_fonts.text,
+                   on ? ui::kOnAccent : i == s->hot ? ui::kText : ui::kDim, DT_CENTER);
+        }
+      }
+      EndPaint(h, &ps);
+      return 0;
+    }
+  }
+  return DefWindowProcW(h, m, wp, lp);
+}
+
 // ---- Switches and buttons (owner-drawn push buttons) ----
 
 bool isToggle(int id) {
@@ -382,58 +462,94 @@ void setToggle(HWND w, int id, bool on) {
   SetWindowLongPtrW(h, GWLP_USERDATA, on ? 1 : 0);
   InvalidateRect(h, nullptr, FALSE);
 }
+void flipToggle(HWND w, int id) {
+  HWND h = GetDlgItem(w, id);
+  const bool on = !toggled(w, id);
+  if (!GetPropW(h, kSlide)) SetPropW(h, kSlide, (HANDLE)(INT_PTR)((on ? 0 : 10) + 1));
+  setToggle(w, id, on);
+  SetTimer(h, kSlideTimer, 10, nullptr);
+}
 
 bool showFocus(const DRAWITEMSTRUCT* di) {
   return (di->itemState & ODS_FOCUS) && !(di->itemState & ODS_NOFOCUSRECT);
 }
 
-// A label on the left and a switch on the right, like Windows Settings.
+// 38 x 22 switch: white when on.
 void drawToggle(const DRAWITEMSTRUCT* di) {
   const RECT r = di->rcItem;
-  Buffer b(di->hDC, r);
-  FillRect(b.dc, &r, g_cardBrush);
+  ui::Buffer b(di->hDC, r);
+  ui::fill(b.dc, r, ui::kCard);
   const bool on = GetWindowLongPtrW(di->hwndItem, GWLP_USERDATA) != 0;
   const bool en = !(di->itemState & ODS_DISABLED);
-  const bool hot = en && isHot(di->hwndItem);
-  wchar_t label[128] = {};
-  GetWindowTextW(di->hwndItem, label, 128);
+  float t = on ? 1.0f : 0.0f;
+  if (HANDLE slide = GetPropW(di->hwndItem, kSlide)) {
+    t = ((int)(INT_PTR)slide - 1) / 10.0f;
+    t = on ? 1 - (1 - t) * (1 - t) : t * t;  // ease out, in both directions
+  }
+  COLORREF track = ui::mix(ui::kSwitchOff, ui::kAccent, t);
+  COLORREF line = showFocus(di) ? ui::kDim : ui::mix(ui::kLineStrong, ui::kAccent, t);
+  COLORREF knob = ui::mix(ui::kSwitchKnob, ui::kOnAccent, t);
+  if (!en) {
+    track = ui::mix(ui::kCard, track, 0.4f);
+    line = ui::mix(ui::kCard, line, 0.4f);
+    knob = ui::mix(ui::kCard, knob, 0.6f);
+  }
+  ui::roundRect(b.dc, r, (r.bottom - r.top) / 2, track, line);
+  const float x = S(11) + S(16) * t, y = (r.bottom - r.top) / 2.0f;
+  if (ui::light) ui::circle(b.dc, x, y + g_scale, 8 * g_scale, ui::mix(track, RGB(0, 0, 0), 0.18f));  // soft shadow
+  ui::circle(b.dc, x, y, 8 * g_scale, knob);
+}
 
-  const int sw = S(40), sh = S(20), top = (r.top + r.bottom - sh) / 2;
-  const RECT pill{r.right - sw - S(4), top, r.right - S(4), top + sh};
-  drawText(b.dc, label, {r.left, r.top, pill.left - S(12), r.bottom}, g_font, en ? kText : kOff);
-  if (showFocus(di)) {
-    RECT f = pill;
-    InflateRect(&f, S(3), S(3));
-    roundRect(b.dc, f, (f.bottom - f.top) / 2, kNone, kText);
-  }
-  const float cy = (pill.top + pill.bottom) / 2.0f, knob = (float)S(hot ? 6 : 5);
-  if (on) {
-    roundRect(b.dc, pill, sh / 2, !en ? kOff : hot ? kAccentHot : kAccent);
-    circle(b.dc, pill.right - sh / 2.0f, cy, knob, en ? kOnAccent : kCard);
-  } else {
-    const COLORREF line = en ? kDim : kOff;
-    roundRect(b.dc, pill, sh / 2, hot ? kInputHot : kCard, line);
-    circle(b.dc, pill.left + sh / 2.0f, cy, knob, line);
-  }
+void drawNav(const DRAWITEMSTRUCT* di) {
+  const RECT r = di->rcItem;
+  ui::Buffer b(di->hDC, r);
+  ui::fill(b.dc, r, ui::kSidebar);
+  const int page = (int)di->CtlID - C_NAV;
+  const bool on = page == g_page, hot = isHot(di->hwndItem);
+  if (on || hot || showFocus(di))
+    ui::roundRect(b.dc, r, S(8), on ? ui::kElevated : ui::kCard, showFocus(di) ? ui::kLineStrong : ui::kNone);
+  if (on) ui::roundRect(b.dc, {0, S(7), S(3), r.bottom - S(7)}, S(1), ui::kAccent);
+  const COLORREF c = on || hot ? ui::kText : ui::kDim;
+  const int top = (r.bottom - S(16)) / 2;
+  ui::icon(b.dc, pages()[page].icon, {S(11), top, S(27), top + S(16)}, on ? c : ui::mix(ui::kSidebar, c, 0.75f));
+  ui::text(b.dc, pages()[page].name, {S(37), 0, r.right, r.bottom}, g_fonts.medium, c);
+}
+
+void drawWindowButton(const DRAWITEMSTRUCT* di) {
+  const RECT r = di->rcItem;
+  ui::Buffer b(di->hDC, r);
+  ui::fill(b.dc, r, ui::kSidebar);
+  const bool hot = isHot(di->hwndItem), close = di->CtlID == C_CLOSE;
+  if (hot) ui::roundRect(b.dc, r, S(6), close ? RGB(220, 38, 38) : ui::kHover);
+  const ui::Icon icon = close ? ui::Icon::Close : di->CtlID == C_MIN ? ui::Icon::Minimize : ui::Icon::Maximize;
+  const int size = S(di->CtlID == C_MAX ? 11.0f : 12.0f), x = (r.right - size) / 2, y = (r.bottom - size) / 2;
+  ui::icon(b.dc, icon, {x, y, x + size, y + size}, hot ? (close ? ui::kWhite : ui::kText) : ui::kDim, 2.4f);
 }
 
 void drawButton(const DRAWITEMSTRUCT* di) {
   const RECT r = di->rcItem;
-  Buffer b(di->hDC, r);
-  FillRect(b.dc, &r, di->CtlID == C_BROWSE || di->CtlID == C_CONFIG ? g_cardBrush : g_bgBrush);
+  ui::Buffer b(di->hDC, r);
+  const COLORREF behind = di->CtlID == C_BROWSE || di->CtlID == C_CONFIG || di->CtlID == C_LOGS ? ui::kCard : ui::kCanvas;
+  ui::fill(b.dc, r, behind);
   const bool primary = di->CtlID == C_SAVE;
   const bool down = (di->itemState & ODS_SELECTED) != 0, hot = isHot(di->hwndItem);
-  const COLORREF fill = primary ? (down ? kAccentDown : hot ? kAccentHot : kAccent)
-                                : (down ? kInputDown : hot ? kInputHot : kInput);
-  roundRect(b.dc, r, S(5), fill, primary ? kNone : kInputLine);
-  if (showFocus(di)) {
+  COLORREF fill = primary ? (down ? ui::kDim : hot ? ui::kAccentHover : ui::kAccent)
+                          : (down ? ui::kCard : hot ? ui::kHover : ui::kElevated);
+  COLORREF line = primary ? fill : hot || showFocus(di) ? ui::kLineStrong : ui::kLine;
+  COLORREF color = primary ? ui::kOnAccent : ui::kText;
+  if (di->itemState & ODS_DISABLED) {
+    fill = line = ui::mix(behind, ui::kAccent, 0.45f);
+    color = behind;
+  }
+  ui::roundRect(b.dc, r, S(8), fill, line);
+  if (primary && showFocus(di)) {
     RECT f = r;
     InflateRect(&f, -S(2), -S(2));
-    roundRect(b.dc, f, S(4), kNone, primary ? kOnAccent : kText);
+    ui::roundRect(b.dc, f, S(6), ui::kNone, ui::kOnAccent);
   }
   wchar_t label[64] = {};
   GetWindowTextW(di->hwndItem, label, 64);
-  drawText(b.dc, label, r, primary ? g_bold : g_font, primary ? kOnAccent : kText, DT_CENTER);
+  ui::text(b.dc, label, r, primary ? g_fonts.bold : g_fonts.medium, color, DT_CENTER);
 }
 
 // ---- Values ----
@@ -454,6 +570,11 @@ std::string comboValue(HWND parent, int id, const std::vector<Opt>& opts) {
 }
 
 int comboIndex(HWND parent, int id) { return (int)SendMessageW(GetDlgItem(parent, id), CB_GETCURSEL, 0, 0); }
+
+std::string segValue(HWND parent, int id, const std::vector<Opt>& opts) {
+  const int i = segIndex(parent, id);
+  return (i >= 0 && i < (int)opts.size()) ? opts[i].value : opts[0].value;
+}
 
 std::string text(HWND parent, int id) {
   wchar_t buf[1024];
@@ -502,12 +623,13 @@ void syncAudio(HWND w) {
 void populate(HWND w, const Config& c) {
   fillCombo(w, C_SOURCE, kSource, c.capture_source);
   // config.json may hold any length or CQP; show the nearest choice.
-  fillCombo(w, C_LENGTH, kLength, c.buffer_seconds <= 45 ? "30" : c.buffer_seconds <= 90 ? "60" : "120");
+  segFill(GetDlgItem(w, C_LENGTH), kLength,
+          c.buffer_seconds <= 22 ? "15" : c.buffer_seconds <= 45 ? "30" : c.buffer_seconds <= 90 ? "60" : "120");
   fillCombo(w, C_QUALITY, kQuality, c.cqp <= 20 ? "18" : c.cqp <= 25 ? "22" : "28");
-  g_lengthShown = comboIndex(w, C_LENGTH);
+  g_lengthShown = segIndex(w, C_LENGTH);
   g_qualityShown = comboIndex(w, C_QUALITY);
   fillCombo(w, C_RES, kRes, c.resolution);
-  fillCombo(w, C_FPS, kFps, std::to_string(c.fps));
+  segFill(GetDlgItem(w, C_FPS), kFps, std::to_string(c.fps));
   fillCombo(w, C_SOUNDSRC, kSoundSrc, !c.desktop_audio ? "none" : c.game_audio_only ? "game" : "all");
   setToggle(w, C_MIC, c.mic_audio);
   setToggle(w, C_MIXED, c.mixed_audio_track);
@@ -528,13 +650,13 @@ void populate(HWND w, const Config& c) {
 Config collect(HWND w) {
   Config c = g_app->config();
   c.capture_source = comboValue(w, C_SOURCE, kSource);
-  if (comboIndex(w, C_LENGTH) != g_lengthShown) c.buffer_seconds = std::stoi(comboValue(w, C_LENGTH, kLength));
+  if (segIndex(w, C_LENGTH) != g_lengthShown) c.buffer_seconds = std::stoi(segValue(w, C_LENGTH, kLength));
   if (comboIndex(w, C_QUALITY) != g_qualityShown) {
     c.cqp = std::stoi(comboValue(w, C_QUALITY, kQuality));
     c.rate_control = "CQP";  // the quality choice is a CQP level
   }
   c.resolution = comboValue(w, C_RES, kRes);
-  c.fps = std::stoi(comboValue(w, C_FPS, kFps));
+  c.fps = std::stoi(segValue(w, C_FPS, kFps));
   std::string dir = text(w, C_DIR);
   for (auto& ch : dir) if (ch == '\\') ch = '/';
   Config defaults;
@@ -560,156 +682,241 @@ Config collect(HWND w) {
 
 // ---- Layout ----
 
-// Two columns of cards. Section titles and row labels are painted by the
-// window; each row holds one control.
-void build(HWND w) {
-  constexpr int M = 24;     // window margin
-  constexpr int TOP = 92;   // below the header
-  constexpr int CW = 340;   // column width
-  constexpr int GAP = 20;   // between the columns
-  constexpr int P = 16;     // card padding
-  constexpr int LW = 112;   // label width
-  constexpr int RH = 38;    // row height
-  constexpr int CH = 30;    // control height
-  constexpr int FW = CW - 2 * P - LW;  // field width
-  constexpr int RIGHT = M + 2 * CW + GAP;
-  g_cards.clear();
-  g_labels.clear();
+HWND make(HWND w, const wchar_t* cls, const wchar_t* text, DWORD style, int id) {
+  HWND c = CreateWindowExW(0, cls, text, WS_CHILD | style, 0, 0, 10, 10, w, (HMENU)(INT_PTR)id,
+                           g_app->instance(), nullptr);
+  SendMessageW(c, WM_SETFONT, (WPARAM)g_fonts.text, FALSE);
+  return c;
+}
 
-  auto label = [&](const wchar_t* t, RECT r, HFONT f, COLORREF c) { g_labels.push_back({t, r, f, c}); };
-  auto make = [&](const wchar_t* cls, const wchar_t* t, DWORD style, RECT r, int id) {
-    HWND c = CreateWindowExW(0, cls, t, WS_CHILD | WS_VISIBLE | style, r.left, r.top, r.right - r.left,
-                             r.bottom - r.top, w, (HMENU)(INT_PTR)id, g_app->instance(), nullptr);
-    SendMessageW(c, WM_SETFONT, (WPARAM)g_font, FALSE);
-    return c;
+// Creation order is tab order: sidebar, page rows, footer, window buttons.
+void create(HWND w) {
+  auto button = [&](const wchar_t* t, int id) {
+    SetWindowSubclass(make(w, WC_BUTTONW, t, BS_OWNERDRAW | WS_TABSTOP, id), buttonProc, 1, 0);
   };
-
-  label(L"Settings", box(M, 16, 400, 40), g_title, kText);
-  label(L"Changes take effect when you press Save.", box(M, 56, 500, 20), g_small, kDim);
-
-  int x = M, y = TOP, cardTop = 0;
-  auto section = [&](const wchar_t* t) {
-    label(t, box(x + 2, y, CW, 20), g_bold, kText);
-    y += 28;
-    cardTop = y;
-    y += 6;
-  };
-  auto endSection = [&] {
-    y += 6;
-    g_cards.push_back(box(x, cardTop, CW, y - cardTop));
-    y += 20;
-  };
-  auto rowLabel = [&](const wchar_t* t) { label(t, box(x + P, y, LW, RH), g_font, kText); };
-  auto field = [&] { return box(x + P + LW, y + (RH - CH) / 2, FW, CH); };
-  auto combo = [&](const wchar_t* t, int id) {
-    rowLabel(t);
-    RECT r = field();
-    r.bottom = r.top + S(300);  // a combo's height includes its drop list
-    HWND c = make(WC_COMBOBOXW, L"",
-                  CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, r, id);
-    SetWindowSubclass(c, comboProc, 2, 0);
-    RECT wr;
-    GetWindowRect(c, &wr);  // centre the closed box in the row
-    SetWindowPos(c, nullptr, r.left, S(y) + (S(RH) - (wr.bottom - wr.top)) / 2, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER);
-    y += RH;
-  };
-  auto key = [&](const wchar_t* t, int id) {
-    rowLabel(t);
-    make(kKeyClass, L"", WS_TABSTOP, field(), id);
-    y += RH;
-  };
-  auto button = [&](const wchar_t* t, RECT r, int id) {
-    SetWindowSubclass(make(WC_BUTTONW, t, BS_OWNERDRAW | WS_TABSTOP, r, id), hoverProc, 1, 0);
-  };
-  auto toggle = [&](const wchar_t* t, int id) {
-    button(t, box(x + P, y + (RH - CH) / 2, CW - 2 * P, CH), id);
-    y += RH;
-  };
-
-  // Left column.
-  section(L"Recording");
-  combo(L"Record", C_SOURCE);
-  combo(L"Clip length", C_LENGTH);
-  combo(L"Quality", C_QUALITY);
-  combo(L"Resolution", C_RES);
-  combo(L"Frame rate", C_FPS);
-  endSection();
-  section(L"Audio");
-  combo(L"PC sound", C_SOUNDSRC);
-  toggle(L"Record my microphone", C_MIC);
-  toggle(L"Mix PC sound and mic on track 1", C_MIXED);
-  endSection();
-  section(L"Files");
-  {
-    rowLabel(L"Save to");
-    constexpr int BW = 70;
-    g_dirBox = box(x + P + LW, y + (RH - CH) / 2, FW - BW - 6, CH);
-    const int th = textHeight(g_font);
-    make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP,
-         {g_dirBox.left + S(10), (g_dirBox.top + g_dirBox.bottom - th) / 2, g_dirBox.right - S(6),
-          (g_dirBox.top + g_dirBox.bottom - th) / 2 + th},
-         C_DIR);
-    button(L"Browse", box(x + CW - P - BW, y + (RH - CH) / 2, BW, CH), C_BROWSE);
-    y += RH;
+  for (int i = 0; i < (int)pages().size(); ++i) button(pages()[i].name, C_NAV + i);
+  for (const Page& p : pages()) {
+    for (const Row& row : p.rows) {
+      switch (row.kind) {
+        case Kind::Combo: {
+          HWND c = make(w, WC_COMBOBOXW, L"",
+                        CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, row.id);
+          SetWindowSubclass(c, comboProc, 2, 0);
+          break;
+        }
+        case Kind::Segmented: make(w, kSegClass, L"", WS_TABSTOP, row.id); break;
+        case Kind::Toggle: button(row.label, row.id); break;
+        case Kind::Key: make(w, kKeyClass, L"", WS_TABSTOP, row.id); break;
+        case Kind::Folder: {
+          HWND e = make(w, WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, row.id);
+          SendMessageW(e, WM_SETFONT, (WPARAM)g_fonts.mono, FALSE);
+          button(L"Browse", C_BROWSE);
+          break;
+        }
+        case Kind::Button: button(row.id == C_LOGS ? L"Open log folder" : L"Open config.json", row.id); break;
+      }
+    }
   }
-  combo(L"Video format", C_CONTAINER);
-  combo(L"Screenshots", C_SHOTFMT);
-  endSection();
-  const int leftBottom = y;
+  button(L"Cancel", C_CANCEL);
+  button(L"Save", C_SAVE);
+  button(L"Minimize", C_MIN);
+  button(L"Maximize", C_MAX);
+  button(L"Close", C_CLOSE);
+  for (int id : {C_CANCEL, C_SAVE, C_MIN, C_MAX, C_CLOSE}) ShowWindow(GetDlgItem(w, id), SW_SHOW);
+  for (int i = 0; i < (int)pages().size(); ++i) ShowWindow(GetDlgItem(w, C_NAV + i), SW_SHOW);
+}
 
-  // Right column.
-  x = M + CW + GAP;
-  y = TOP;
-  section(L"Hotkeys");
-  key(L"Save clip", C_HK_CLIP);
-  key(L"Screenshot", C_HK_SHOT);
-  key(L"Start / stop", C_HK_TOGGLE);
-  key(L"FiveM / desktop", C_HK_SWITCH);
-  endSection();
-  section(L"General");
-  toggle(L"Show a popup when a clip is saved", C_TOAST);
-  toggle(L"Play a sound when a clip is saved", C_SOUND);
-  toggle(L"Start WolfClip with Windows", C_AUTOSTART);
-  toggle(L"Start recording when WolfClip starts", C_ARM);
-  endSection();
-  section(L"Advanced");
-  label(L"Codec, bitrate and more", box(x + P, y, CW - 2 * P - 140, RH), g_font, kDim);
-  button(L"Open config.json", box(x + CW - P - 132, y + (RH - CH) / 2, 132, CH), C_CONFIG);
-  y += RH;
-  endSection();
+void move(HWND w, int id, int x, int y, int cx, int cy) {
+  SetWindowPos(GetDlgItem(w, id), nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+}
 
-  y = std::max(leftBottom, y);
-  button(L"Save", box(RIGHT - 96 - 8 - 96, y, 96, 32), C_SAVE);
-  button(L"Cancel", box(RIGHT - 96, y, 96, 32), C_CANCEL);
-  y += 32 + M;
+// Places everything for the current window size and page.
+void layout(HWND w) {
+  RECT cr;
+  GetClientRect(w, &cr);
+  if (!cr.right) return;
 
-  RECT r{0, 0, S(RIGHT + M), S(y)};
-  AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(w, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(w, GWL_EXSTYLE));
-  SetWindowPos(w, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+  move(w, C_CLOSE, cr.right - S(8 + 34), S(5), S(34), S(26));
+  move(w, C_MAX, cr.right - S(8 + 70), S(5), S(34), S(26));
+  move(w, C_MIN, cr.right - S(8 + 106), S(5), S(34), S(26));
+
+  g_pill = {S(14), S(kTitleH + 68), S(kSideW - 14), S(kTitleH + 104)};
+  for (int i = 0; i < (int)pages().size(); ++i)
+    move(w, C_NAV + i, S(14), S((float)(kTitleH + 120 + i * 39)), S(kSideW - 28), S(36));
+
+  const int left = S(kSideW + kPadX), right = cr.right - S(kPadX);
+  const int footer = cr.bottom - S(kFooterH);
+  move(w, C_SAVE, right - S(72), footer + S(13), S(72), S(33));
+  move(w, C_CANCEL, right - S(72 + 10 + 80), footer + S(13), S(80), S(33));
+
+  g_rows.clear();
+  SetRectEmpty(&g_dirBox);
+  const int cardTop = S(kTitleH + 98);
+  int y = cardTop + S(41);  // below the card header
+  for (int p = 0; p < (int)pages().size(); ++p) {
+    for (const Row& row : pages()[p].rows) {
+      const bool shown = p == g_page;
+      const int show = shown ? SW_SHOWNA : SW_HIDE;
+      ShowWindow(GetDlgItem(w, row.id), show);
+      if (row.kind == Kind::Folder) ShowWindow(GetDlgItem(w, C_BROWSE), show);
+      if (!shown) continue;
+
+      const int h = S(row.sub ? 64.0f : row.kind == Kind::Toggle ? 49.0f : 59.0f);
+      const RECT r{left, y, right, y + h};
+      g_rows.push_back({r, &row});
+      const int edge = r.right - S(18), mid = y + h / 2;
+      switch (row.kind) {
+        case Kind::Combo: {
+          HWND c = GetDlgItem(w, row.id);
+          SetWindowPos(c, nullptr, 0, 0, S(200), S(300), SWP_NOMOVE | SWP_NOZORDER);  // height includes the list
+          RECT wr;
+          GetWindowRect(c, &wr);  // centre the closed box in the row
+          SetWindowPos(c, nullptr, edge - S(200), mid - (wr.bottom - wr.top) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+          break;
+        }
+        case Kind::Segmented: {
+          const Seg* s = seg(GetDlgItem(w, row.id));
+          const int width = s->r.empty() ? S(200) : s->r.back().right + S(4);
+          move(w, row.id, edge - width, mid - S(35) / 2, width, S(35));
+          break;
+        }
+        case Kind::Toggle: move(w, row.id, edge - S(38), mid - S(11), S(38), S(22)); break;
+        case Kind::Key: move(w, row.id, edge - S(140), mid - S(16), S(140), S(32)); break;
+        case Kind::Button: move(w, row.id, edge - S(140), mid - S(16), S(140), S(33)); break;
+        case Kind::Folder: {
+          move(w, C_BROWSE, edge - S(74), mid - S(16), S(74), S(33));
+          g_dirBox = {edge - S(74 + 8 + 280), mid - S(16), edge - S(74 + 8), mid + S(17)};
+          HDC dc = GetDC(w);
+          HGDIOBJ old = SelectObject(dc, g_fonts.mono);
+          TEXTMETRICW tm{};
+          GetTextMetricsW(dc, &tm);
+          SelectObject(dc, old);
+          ReleaseDC(w, dc);
+          move(w, row.id, g_dirBox.left + S(10), mid - tm.tmHeight / 2, g_dirBox.right - g_dirBox.left - S(18),
+               tm.tmHeight);
+          break;
+        }
+      }
+      y += h;
+    }
+  }
+  g_card = {left, cardTop, right, y};
+  InvalidateRect(w, nullptr, FALSE);
 }
 
 void paintWindow(HWND w, HDC target) {
   RECT cr;
   GetClientRect(w, &cr);
-  Buffer b(target, cr);
-  FillRect(b.dc, &cr, g_bgBrush);
-  for (const auto& r : g_cards) roundRect(b.dc, r, S(8), kCard, kCardLine);
-  roundRect(b.dc, g_dirBox, S(5), kInput, GetFocus() == GetDlgItem(w, C_DIR) ? kAccent : kInputLine);
-  for (const auto& l : g_labels) drawText(b.dc, l.text, l.r, l.font, l.color);
+  ui::Buffer b(target, cr);
+  HDC dc = b.dc;
+  const int line = std::max(1, S(1));
+  ui::fill(dc, cr, ui::kCanvas);
+  ui::fill(dc, {0, 0, cr.right, S(kTitleH)}, ui::kSidebar);
+  ui::fill(dc, {0, S(kTitleH), S(kSideW), cr.bottom}, ui::kSidebar);
+  ui::fill(dc, {0, S(kTitleH) - line, cr.right, S(kTitleH)}, ui::kLine);
+  ui::fill(dc, {S(kSideW) - line, S(kTitleH), S(kSideW), cr.bottom}, ui::kLine);
+
+  // Sidebar: brand and status.
+  drawAppIcon(dc, g_app->instance(), IDI_LOGO, S(18), S(kTitleH + 20), S(34));
+  ui::text(dc, L"WolfClip", {S(63), S(kTitleH + 20), S(kSideW - 10), S(kTitleH + 54)}, g_fonts.brand, ui::kText);
+  const TrayState t = g_app->trayState();
+  ui::roundRect(dc, g_pill, S(9), ui::kCard, ui::kLine);
+  ui::circle(dc, (float)S(29), (g_pill.top + g_pill.bottom) / 2.0f, 3.5f * g_scale, t.dot);
+  ui::text(dc, t.shortState, {S(40), g_pill.top, g_pill.right - S(8), g_pill.bottom}, g_fonts.note, ui::kText);
+
+  // Page title and card.
+  const Page& page = pages()[g_page];
+  const int left = S(kSideW + kPadX), right = cr.right - S(kPadX);
+  ui::text(dc, page.name, {left, S(kTitleH + 24), right, S(kTitleH + 54)}, g_fonts.title, ui::kText);
+  ui::text(dc, page.desc, {left, S(kTitleH + 58), right, S(kTitleH + 78)}, g_fonts.text, ui::kDim);
+  ui::roundRect(dc, g_card, S(12), ui::kCard, ui::kLine);
+  ui::text(dc, page.card, {g_card.left + S(18), g_card.top, g_card.right, g_card.top + S(41)}, g_fonts.bold,
+           ui::kText);
+
+  for (const RowBox& rb : g_rows) {
+    const RECT r = rb.r;
+    ui::fill(dc, {r.left + 1, r.top, r.right - 1, r.top + line}, ui::kLine);
+    const bool on = IsWindowEnabled(GetDlgItem(w, rb.row->id)) != FALSE;
+    const COLORREF color = on ? ui::kText : ui::kMuted;
+    const int textRight = r.right - S(240), mid = (r.top + r.bottom) / 2;
+    const int labelRight = rb.row->kind == Kind::Toggle ? r.right - S(70)
+                           : rb.row->kind == Kind::Folder ? g_dirBox.left - S(10)
+                                                          : textRight;
+    if (rb.row->sub) {
+      ui::text(dc, rb.row->label, {r.left + S(18), mid - S(20), labelRight, mid}, g_fonts.medium, color);
+      ui::text(dc, rb.row->sub, {r.left + S(18), mid + S(2), labelRight, mid + S(20)}, g_fonts.note, ui::kMuted);
+    } else {
+      ui::text(dc, rb.row->label, {r.left + S(18), r.top, labelRight, r.bottom}, g_fonts.medium, color);
+    }
+  }
+  if (!IsRectEmpty(&g_dirBox))
+    ui::roundRect(dc, g_dirBox, S(8), ui::kCanvas,
+                  GetFocus() == GetDlgItem(w, C_DIR) ? ui::kFocus : ui::kLine);
+
+  // Footer.
+  const int footer = cr.bottom - S(kFooterH);
+  ui::fill(dc, {S(kSideW), footer, cr.right, footer + line}, ui::kLine);
+  if (g_dirty) {
+    const int mid = footer + S(kFooterH) / 2;
+    ui::circle(dc, (float)(left + S(3)), (float)mid, 3 * g_scale, ui::kDim);
+    ui::text(dc, L"Unsaved changes", {left + S(13), footer, left + S(220), cr.bottom}, g_fonts.note, ui::kMuted);
+  }
+  ui::outline(w, dc, S(12), ui::kLine);
+}
+
+void setDirty(HWND w, bool dirty) {
+  g_dirty = dirty;
+  EnableWindow(GetDlgItem(w, C_SAVE), dirty);
+  InvalidateRect(w, nullptr, FALSE);
+}
+
+// Brushes Windows asks for, in the current theme.
+void applyTheme() {
+  ui::refreshTheme();
+  if (g_canvasBrush) DeleteObject(g_canvasBrush);
+  if (g_listBrush) DeleteObject(g_listBrush);
+  g_canvasBrush = CreateSolidBrush(ui::kCanvas);
+  g_listBrush = CreateSolidBrush(ui::kElevated);
 }
 
 void save(HWND w) {
-  Config c = collect(w);
-  DestroyWindow(w);
-  g_app->saveAndApply(c);
+  if (!g_dirty) return;
+  g_app->saveAndApply(collect(w));
+  ui::animateOut(w, S(14));
 }
+
+constexpr UINT_PTR kStatusTimer = 1;
 
 LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_CREATE:
-      build(w);
+      g_ready = false;
+      g_page = 0;
+      create(w);
       populate(w, g_app->config());
+      setDirty(w, false);
+      layout(w);
+      g_ready = true;
+      SetTimer(w, kStatusTimer, 1000, nullptr);
+      return 0;
+    case WM_SIZE:
+      if (wp != SIZE_MINIMIZED) {
+        ui::styleWindow(w, ui::kLine, S(12));
+        layout(w);
+      }
+      return 0;
+    case WM_SETTINGCHANGE:  // Windows switched between light and dark
+      if (lp && lstrcmpW(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+        applyTheme();
+        ui::styleWindow(w, ui::kLine, S(12));
+        RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+      }
+      return 0;
+    case WM_TIMER:
+      if (wp == kStatusTimer) InvalidateRect(w, &g_pill, FALSE);
+      return 0;
+    case kRoundList:
+      ui::styleWindow(reinterpret_cast<HWND>(wp), ui::kLine, S(8));
       return 0;
     case WM_PAINT: {
       PAINTSTRUCT ps;
@@ -720,96 +927,132 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
       return 1;
+    case WM_NCHITTEST: {  // the bar at the top drags the window
+      POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ScreenToClient(w, &p);
+      return p.y < S(kTitleH) ? HTCAPTION : HTCLIENT;
+    }
+    case WM_GETMINMAXINFO: {  // maximise to the work area, not over the taskbar
+      MONITORINFO mi{sizeof(mi)};
+      GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi);
+      auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
+      mm->ptMaxPosition = {mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top};
+      mm->ptMaxSize = {mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top};
+      return 0;
+    }
+    case WM_LBUTTONDOWN:
+      SetFocus(w);  // clicking empty space ends hotkey capture
+      return 0;
     case WM_MEASUREITEM: {
       auto* mi = (MEASUREITEMSTRUCT*)lp;
       if (mi->CtlType != ODT_COMBOBOX) break;
-      mi->itemHeight = mi->itemID == (UINT)-1 ? S(24) : S(32);  // closed box : list rows
+      mi->itemHeight = mi->itemID == (UINT)-1 ? S(27) : S(32);  // closed box : list rows
       return TRUE;
     }
     case WM_DRAWITEM: {
       auto* di = (const DRAWITEMSTRUCT*)lp;
+      const int id = (int)di->CtlID;
       if (di->CtlType == ODT_COMBOBOX) drawComboItem(di);
-      else if (di->CtlType == ODT_BUTTON && isToggle((int)di->CtlID)) drawToggle(di);
-      else if (di->CtlType == ODT_BUTTON) drawButton(di);
-      else break;
+      else if (di->CtlType != ODT_BUTTON) break;
+      else if (isToggle(id)) drawToggle(di);
+      else if (id >= C_NAV) drawNav(di);
+      else if (id == C_MIN || id == C_MAX || id == C_CLOSE) drawWindowButton(di);
+      else drawButton(di);
       return TRUE;
     }
     case WM_CTLCOLORLISTBOX:
-      SetBkColor((HDC)wp, kList);
-      SetTextColor((HDC)wp, kText);
+      SetBkColor((HDC)wp, ui::kElevated);
+      SetTextColor((HDC)wp, ui::kText);
       return (LRESULT)g_listBrush;
     case WM_CTLCOLOREDIT:
-      SetBkColor((HDC)wp, kInput);
-      SetTextColor((HDC)wp, kText);
-      return (LRESULT)g_inputBrush;
+      SetBkColor((HDC)wp, ui::kCanvas);
+      SetTextColor((HDC)wp, ui::kDim);
+      return (LRESULT)g_canvasBrush;
     case WM_COMMAND: {
-      const int id = LOWORD(wp), code = HIWORD(wp);
+      const int id = LOWORD(wp);
+      const UINT code = HIWORD(wp);
+      const bool click = code == BN_CLICKED || code == BN_DOUBLECLICKED;
+      if (code == kChanged) {
+        setDirty(w, true);
+        return 0;
+      }
       if (isToggle(id)) {
-        if (code == BN_CLICKED || code == BN_DOUBLECLICKED) {
-          setToggle(w, id, !toggled(w, id));
+        if (click) {
+          flipToggle(w, id);
           if (id == C_MIC) syncAudio(w);
+          setDirty(w, true);
+        }
+        return 0;
+      }
+      if (id >= C_NAV) {
+        if (click && g_page != id - C_NAV) {
+          g_page = id - C_NAV;
+          layout(w);
+          for (int i = 0; i < (int)pages().size(); ++i) InvalidateRect(GetDlgItem(w, C_NAV + i), nullptr, FALSE);
         }
         return 0;
       }
       if (code == CBN_DROPDOWN || code == CBN_CLOSEUP) InvalidateRect((HWND)lp, nullptr, FALSE);
+      if (code == CBN_DROPDOWN) {  // round the drop-down list too
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo((HWND)lp, &info)) PostMessageW(w, kRoundList, (WPARAM)info.hwndList, 0);
+      }
+      if (code == CBN_SELCHANGE && lp) {
+        if (id == C_SOUNDSRC) syncAudio(w);
+        setDirty(w, true);
+        return 0;
+      }
       switch (id) {
         case C_DIR:
           if (code == EN_SETFOCUS || code == EN_KILLFOCUS) InvalidateRect(w, &g_dirBox, FALSE);
-          return 0;
-        case C_SOUNDSRC:
-          if (code == CBN_SELCHANGE) syncAudio(w);
+          if (code == EN_CHANGE && g_ready) setDirty(w, true);
           return 0;
         case C_BROWSE:
-          if (code == BN_CLICKED) browseFolder(w);
+          if (click) browseFolder(w);
           return 0;
         case C_CONFIG:
-          if (code == BN_CLICKED)
+          if (click)
             ShellExecuteW(nullptr, L"open", L"notepad.exe",
                           widen("\"" + paths::configFile() + "\"").c_str(), nullptr, SW_SHOWNORMAL);
           return 0;
+        case C_LOGS:
+          if (click)
+            ShellExecuteW(nullptr, L"open", widen(paths::logDir()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+          return 0;
         case C_SAVE:
-          if (code == BN_CLICKED) save(w);
+          if (click) save(w);
           return 0;
         case IDOK:  // Enter
           save(w);
           return 0;
+        case C_MIN:
+          if (click) ShowWindow(w, SW_MINIMIZE);
+          return 0;
+        case C_MAX:
+          if (click) ShowWindow(w, IsZoomed(w) ? SW_RESTORE : SW_MAXIMIZE);
+          return 0;
+        case C_CLOSE:
         case C_CANCEL:
         case IDCANCEL:  // Esc
-          if (code == BN_CLICKED) DestroyWindow(w);
+          if (click) ui::animateOut(w, S(14));
           return 0;
       }
       break;
     }
     case WM_CLOSE:
-      DestroyWindow(w);
+      ui::animateOut(w, S(14));
       return 0;
     case WM_DESTROY:
+      ui::stopAnimation(w);
+      KillTimer(w, kStatusTimer);
       g_wnd = nullptr;
       return 0;
+    case WM_NCDESTROY:  // children are gone, so their fonts can go too
+      ui::freeFonts(g_fonts);
+
+      break;
   }
   return DefWindowProcW(w, msg, wp, lp);
-}
-
-bool hasFont(const wchar_t* face) {
-  LOGFONTW lf{};
-  lf.lfCharSet = DEFAULT_CHARSET;
-  wcsncpy_s(lf.lfFaceName, face, _TRUNCATE);
-  bool found = false;
-  HDC dc = GetDC(nullptr);
-  EnumFontFamiliesExW(
-      dc, &lf,
-      [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM p) -> int {
-        *(bool*)p = true;
-        return 0;
-      },
-      (LPARAM)&found, 0);
-  ReleaseDC(nullptr, dc);
-  return found;
-}
-
-HFONT makeFont(const wchar_t* face, int px, int weight) {
-  return CreateFontW(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
 }
 
 void registerOnce(HINSTANCE inst) {
@@ -818,15 +1061,13 @@ void registerOnce(HINSTANCE inst) {
   done = true;
   INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
   InitCommonControlsEx(&icc);
-  Gdiplus::GdiplusStartupInput gsi;
-  ULONG_PTR token = 0;
-  Gdiplus::GdiplusStartup(&token, &gsi, nullptr);  // kept for the life of the process
 
   WNDCLASSEXW wc{sizeof(wc)};
   wc.lpfnWndProc = proc;
   wc.hInstance = inst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   wc.lpszClassName = L"WolfClipSettings";
+  wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP));
   RegisterClassExW(&wc);
   WNDCLASSEXW kc{sizeof(kc)};
   kc.lpfnWndProc = keyBoxProc;
@@ -834,42 +1075,41 @@ void registerOnce(HINSTANCE inst) {
   kc.hCursor = LoadCursorW(nullptr, IDC_HAND);
   kc.lpszClassName = kKeyClass;
   RegisterClassExW(&kc);
-
-  const wchar_t* text = hasFont(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI";
-  const wchar_t* display = hasFont(L"Segoe UI Variable Display") ? L"Segoe UI Variable Display" : L"Segoe UI";
-  g_font = makeFont(text, 14, FW_NORMAL);
-  g_bold = makeFont(text, 14, FW_SEMIBOLD);
-  g_small = makeFont(text, 12, FW_NORMAL);
-  g_title = makeFont(display, 28, FW_SEMIBOLD);
-  g_bgBrush = CreateSolidBrush(kBg);
-  g_cardBrush = CreateSolidBrush(kCard);
-  g_inputBrush = CreateSolidBrush(kInput);
-  g_listBrush = CreateSolidBrush(kList);
+  WNDCLASSEXW sc{sizeof(sc)};
+  sc.lpfnWndProc = segProc;
+  sc.hInstance = inst;
+  sc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+  sc.lpszClassName = kSegClass;
+  RegisterClassExW(&sc);
 }
 
 } // namespace
 
 void showSettingsDialog(App& app) {
+  if (g_wnd && ui::closing(g_wnd)) DestroyWindow(g_wnd);  // reopened while fading out
   if (g_wnd) {
+    if (IsIconic(g_wnd)) ShowWindow(g_wnd, SW_RESTORE);
     SetForegroundWindow(g_wnd);
     return;
   }
   g_app = &app;
   registerOnce(app.instance());
-  g_wnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WolfClipSettings", L"WolfClip Settings",
-                          WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 400,
-                          400, nullptr, nullptr, app.instance(), nullptr);
-  // Dark title bar in the window's own colour (Windows 11; ignored elsewhere).
-  BOOL dark = TRUE;
-  DwmSetWindowAttribute(g_wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-  COLORREF caption = kBg;
-  DwmSetWindowAttribute(g_wnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
-  RECT wr, work;
-  GetWindowRect(g_wnd, &wr);
+  applyTheme();
+  RECT work;
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-  SetWindowPos(g_wnd, nullptr, work.left + (work.right - work.left - (wr.right - wr.left)) / 2,
-               work.top + (work.bottom - work.top - (wr.bottom - wr.top)) / 2, 0, 0,
-               SWP_NOSIZE | SWP_NOZORDER);
-  ShowWindow(g_wnd, SW_SHOW);
+  // Follow the display scaling, but never grow past the screen.
+  g_scale = std::min({GetDpiForSystem() / 96.0f, (work.right - work.left) / (float)kW,
+                      (work.bottom - work.top) / (float)kH});
+  g_fonts = ui::makeFonts(g_scale);
+
+  const int cx = S(kW), cy = S(kH);
+  g_wnd = CreateWindowExW(WS_EX_APPWINDOW, L"WolfClipSettings", L"WolfClip Settings",
+                          WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
+                          work.left + (work.right - work.left - cx) / 2,
+                          work.top + (work.bottom - work.top - cy) / 2, cx, cy, nullptr, nullptr,
+                          app.instance(), nullptr);
+  if (!g_wnd) return;
+  ui::styleWindow(g_wnd, ui::kLine, S(12));
+  ui::animateIn(g_wnd, S(14));
   SetForegroundWindow(g_wnd);
 }

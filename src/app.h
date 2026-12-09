@@ -7,9 +7,26 @@
 #include "trigger_server.h"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <atomic>
 #include <string>
+
+// What the tray popover and the Settings status pill show.
+struct TrayState {
+  std::wstring status;      // "Waiting for game · Auto (FiveM)"
+  std::wstring shortState;  // "Ready · FiveM"
+  COLORREF dot = 0;
+  std::wstring clipBadge, shotKey, toggleKey;  // "30s · F12", "F11", "Ctrl+F10"
+  std::wstring source;      // "Auto (FiveM)"
+  bool canSave = false, canCopy = false, armed = false;
+};
+
+// Actions of the tray popover.
+enum TrayCommand : UINT {
+  ID_SAVE = 100, ID_SHOT, ID_PREVIEW, ID_CYCLE_SOURCE, ID_TOGGLE, ID_OPEN_CLIPS, ID_SETTINGS, ID_EXIT,
+  ID_COPY_LAST
+};
 
 class App {
 public:
@@ -20,7 +37,9 @@ public:
   void saveAndApply(const Config& next);
   HWND hwnd() const { return hwnd_; }
   HINSTANCE instance() const { return inst_; }
-  std::string statusLine();           // one line for the preview window
+  TrayState trayState();
+  void trayCommand(UINT cmd);
+  EngineStatus engineStatus() { return engine_.status(); }
   bool showingDesktop();              // what the clips show right now
   void setCaptureSource(const std::string& src);  // "game" | "desktop" | "auto", saved
 
@@ -43,7 +62,6 @@ private:
   void addTrayIcon();
   bool promoteTrayIcon();
   void updateTray();
-  void showMenu();
   void toast(const std::string& title, const std::string& text, bool error = false,
              const std::string& copyPath = {});
   void copyLastClip();
@@ -55,8 +73,11 @@ private:
   HINSTANCE inst_ = nullptr;
   HWND hwnd_ = nullptr;
   UINT taskbarCreatedMsg_ = 0;
+  // Order matches the tray icon resource ids (res/resource.h).
+  enum TrayIcon { kIconPaused, kIconIdle, kIconReady, kIconError, kIconSaved };
   HICON icon_ = nullptr;
   int iconState_ = -1;
+  ULONGLONG savedIconUntil_ = 0;  // show the "clip saved" icon until this tick
   int promoteTries_ = 0;  // ticks left to look for our NotifyIconSettings entry
 
   Config cfg_;
@@ -78,6 +99,12 @@ private:
   int ticks_ = 0;
   std::atomic<long long> lastManualMs_{0};
 };
+
+// Tray popover (popover.cpp). A click on the tray icon opens it, the next
+// click closes it.
+void toggleTrayPopover(App& app, const NOTIFYICONIDENTIFIER& icon, bool keyboard);
+void refreshTrayPopover();
+void closeTrayPopover();
 
 // Settings dialog (settings_dialog.cpp). Opens or focuses the single instance.
 void showSettingsDialog(App& app);

@@ -1,4 +1,19 @@
 #include <windows.h>
+#include "resource.h"
+
+IDI_APP ICON "icons/app.ico"
+120 RCDATA "icons/logo.svg"
+121 RCDATA "icons/logo-dark.svg"
+100 RCDATA "icons/tray-dark-paused.svg"
+101 RCDATA "icons/tray-dark-idle.svg"
+102 RCDATA "icons/tray-dark-ready.svg"
+103 RCDATA "icons/tray-dark-muted.svg"
+104 RCDATA "icons/tray-dark-clip-saved.svg"
+110 RCDATA "icons/tray-light-paused.svg"
+111 RCDATA "icons/tray-light-idle.svg"
+112 RCDATA "icons/tray-light-ready.svg"
+113 RCDATA "icons/tray-light-muted.svg"
+114 RCDATA "icons/tray-light-clip-saved.svg"
 
 1 RT_MANIFEST "wolfclip.manifest"
 

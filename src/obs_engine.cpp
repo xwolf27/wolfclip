@@ -183,7 +183,9 @@ bool ObsEngine::loadModules(std::string& err) {
 }
 
 void ObsEngine::canvasForConfig(uint32_t& w, uint32_t& h) const {
-  if (cfg_.resolution == "1080p") {
+  if (cfg_.resolution == "2160p") {
+    w = 3840; h = 2160;
+  } else if (cfg_.resolution == "1080p") {
     w = 1920; h = 1080;
   } else if (cfg_.resolution == "auto" && baseW_ && baseH_) {
     w = baseW_; h = baseH_;  // keep whatever auto picked last

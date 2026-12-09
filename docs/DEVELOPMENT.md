@@ -32,17 +32,19 @@ build\dist\Release\bin\64bit\wolfclip.exe
 Run it again with `-Force` after an OBS update. The build copies the runtime next to the exe, so
 `build\dist\Release` is a self-contained folder you can move anywhere.
 
-A tray icon appears. Its colour shows the state:
+A tray icon appears (drawn from the SVGs in `res/icons` at the exact tray size, light or dark to match the taskbar). Its badge shows the state:
 
-| Colour | Meaning |
-|--------|---------|
-| Grey   | Recording switched off |
-| Amber  | Waiting for the game window |
-| Green  | Buffer running |
-| Blue   | Buffer running on a fallback codec |
-| Red    | Error (hover for the reason; the log has details) |
+| Badge | Meaning |
+|-------|---------|
+| Pause bars | Recording switched off |
+| None | Waiting for the game window |
+| Green dot | Buffer running (also on a fallback codec) |
+| Blue tick | Clip saved (2.5 s) |
+| Red cross | Error (hover for the reason; the log has details) |
 
-Right-click for: save clip, start/stop, clips folder, settings, config.json, log folder, exit.
+The test plan below names the older coloured dots: grey, amber, green, blue, red.
+
+Click it (left or right) for: save clip, start/stop, clips folder, settings, config.json, log folder, exit.
 
 Windows 11 puts new tray icons in the overflow (^). WolfClip pins its own icon to the taskbar the
 first time Windows sees its exe (`IsPromoted` under `HKCU\Control Panel\NotifyIconSettings`). If you
@@ -139,7 +141,7 @@ everything on that monitor is recorded, including Discord or browser windows.
 
 ## Preview window
 
-Tray menu > More > Show preview, or start WolfClip again while it runs. The window shows exactly what the
+Tray popup > Show preview, or start WolfClip again while it runs. The window shows exactly what the
 clips contain, drawn by libobs straight from the GPU like the OBS preview (no copy to RAM), with a
 status line underneath: recording state, size, fps, encoder, buffered seconds and the hooked game.
 

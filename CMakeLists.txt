@@ -23,6 +23,8 @@ add_executable(wolfclip WIN32
   src/main.cpp
   src/app.cpp
   src/settings_dialog.cpp
+  src/popover.cpp
+  src/ui.cpp
   src/config.cpp
   src/log.cpp
   src/obs_engine.cpp
@@ -30,6 +32,7 @@ add_executable(wolfclip WIN32
   src/screenshot.cpp
   src/preview.cpp
   src/popup.cpp
+  src/svg_icon.cpp
   src/clip_scheduler.cpp
   src/trigger_server.cpp
   res/wolfclip.rc
@@ -82,7 +85,7 @@ set_target_properties(wolfclip PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${WOLFCLIP_DI
 
 # WolfClip.exe at the top of the dist folder, so people find it straight away.
 # It just starts bin/64bit/wolfclip.exe. Static CRT: needs no DLLs.
-add_executable(wolfclip_launcher WIN32 src/launcher.cpp)
+add_executable(wolfclip_launcher WIN32 src/launcher.cpp res/launcher.rc)
 target_compile_definitions(wolfclip_launcher PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 set_target_properties(wolfclip_launcher PROPERTIES
   OUTPUT_NAME WolfClip
