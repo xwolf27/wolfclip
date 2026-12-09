@@ -17,6 +17,7 @@
 //   plugins/win-wasapi/win-wasapi.cpp        wasapi_output_capture / wasapi_input_capture /
 //                                            wasapi_process_output_capture
 //   plugins/obs-ffmpeg/texture-amf.cpp       av1/h265/h264_texture_amf
+//   plugins/obs-nvenc/nvenc.c                obs_nvenc_{av1,hevc,h264}_tex
 //   plugins/obs-ffmpeg/obs-ffmpeg-mux.c      replay_buffer
 //   plugins/obs-ffmpeg/obs-ffmpeg-audio-encoders.c  ffmpeg_aac
 // Re-check them when moving to a new OBS release.
@@ -25,9 +26,9 @@ namespace {
 
 #ifdef WOLFCLIP_TEST_CPU_ENCODER
 // Test builds also load obs-x264 if it is present (copy core/obs-x264 from the OBS zip by hand).
-constexpr const char* kModules[] = {"win-capture", "win-wasapi", "obs-ffmpeg", "obs-x264"};
+constexpr const char* kModules[] = {"win-capture", "win-wasapi", "obs-ffmpeg", "obs-nvenc", "obs-x264"};
 #else
-constexpr const char* kModules[] = {"win-capture", "win-wasapi", "obs-ffmpeg"};
+constexpr const char* kModules[] = {"win-capture", "win-wasapi", "obs-ffmpeg", "obs-nvenc"};
 #endif
 
 // game_capture keys (game-capture.c SETTING_*).
@@ -63,9 +64,11 @@ std::string exeDir() {
 
 std::vector<const char*> encoderChain(const std::string& codec) {
   std::vector<const char*> chain;
-  if (codec == "h264") chain = {"h264_texture_amf"};
-  else if (codec == "hevc") chain = {"h265_texture_amf", "h264_texture_amf"};
-  else chain = {"av1_texture_amf", "h265_texture_amf", "h264_texture_amf"};
+  // AMD and NVIDIA side by side for each codec: only the encoders this PC's
+  // GPU supports are registered, the others are skipped.
+  if (codec == "av1") chain = {"av1_texture_amf", "obs_nvenc_av1_tex"};
+  if (codec != "h264") chain.insert(chain.end(), {"h265_texture_amf", "obs_nvenc_hevc_tex"});
+  chain.insert(chain.end(), {"h264_texture_amf", "obs_nvenc_h264_tex"});
 #ifdef WOLFCLIP_TEST_CPU_ENCODER
   // Test builds only (machines without an AMD GPU, e.g. a VM). These are CPU
   // encoders and need a CPU readback, which the release build never allows.
@@ -77,9 +80,9 @@ std::vector<const char*> encoderChain(const std::string& codec) {
 }
 
 const char* codecOf(const std::string& id) {
-  if (id.rfind("av1", 0) == 0) return "av1";
-  if (id.rfind("h265", 0) == 0) return "hevc";
-  if (id.rfind("h264", 0) == 0) return "h264";
+  if (id.rfind("av1", 0) == 0 || id.rfind("obs_nvenc_av1", 0) == 0) return "av1";
+  if (id.rfind("h265", 0) == 0 || id.rfind("obs_nvenc_hevc", 0) == 0) return "hevc";
+  if (id.rfind("h264", 0) == 0 || id.rfind("obs_nvenc_h264", 0) == 0) return "h264";
   if (id == "ffmpeg_openh264" || id == "obs_x264") return "h264";
   if (id == "ffmpeg_svt_av1") return "av1";
   return "";
@@ -98,13 +101,17 @@ bool ObsEngine::startup(const Config& cfg, EngineEvents ev, std::string& err) {
   ev_ = std::move(ev);
   armed_ = cfg.arm_on_launch;
 
-  // AMF reroutes a texture encoder to its CPU-copy fallback when the GPU path
-  // fails, and only says so in the log. The fallback breaks the "frames stay on
+  // AMF and NVENC reroute a texture encoder to a CPU-copy fallback when the GPU
+  // path fails, and only say so in the log. The fallback breaks the "frames stay on
   // the GPU" rule, so we watch for it and treat it as a failed encoder.
   // Muxer errors during save are also log-only.
   wlog::setWatcher([this](int lvl, const std::string& msg) {
     if (lvl == LOG_ERROR && msg.find("[texture-amf-") != std::string::npos &&
         msg.find("create_texencode") != std::string::npos)
+      texFallbackSeen_ = true;
+    // NVENC: any error from the texture encoder, or its "falling back" notice.
+    if (msg.find("[obs-nvenc") != std::string::npos &&
+        (lvl == LOG_ERROR || msg.find("falling back") != std::string::npos))
       texFallbackSeen_ = true;
     if (msg.find("[ffmpeg muxer: 'wolfclip_replay']") != std::string::npos &&
         (msg.find("Could not write") != std::string::npos ||
@@ -147,7 +154,7 @@ bool ObsEngine::startup(const Config& cfg, EngineEvents ev, std::string& err) {
 
 bool ObsEngine::loadModules(std::string& err) {
   // OBS 33 ships plugins as core/<name>/<name>.dll with data in core/<name>/data
-  // (libobs/obs-core-modules-loader-win.c). We load exactly the three we need
+  // (libobs/obs-core-modules-loader-win.c). We load exactly the ones we need
   // instead of scanning, which keeps startup fast and the process small.
   std::string root = exeDir() + "/../../core/";
   for (const char* name : kModules) {
@@ -156,6 +163,12 @@ bool ObsEngine::loadModules(std::string& err) {
     obs_module_t* mod = nullptr;
     int code = obs_open_module(&mod, bin.c_str(), data.c_str());
     if (code != MODULE_SUCCESS && std::strcmp(name, "obs-x264") == 0) continue;  // test-only, optional
+    // obs-nvenc refuses to initialise on PCs without a usable NVIDIA GPU.
+    if (std::strcmp(name, "obs-nvenc") == 0) {
+      if (code != MODULE_SUCCESS || !obs_init_module(mod))
+        wlog::info("WolfClip: NVENC not available on this PC");
+      continue;
+    }
     if (code != MODULE_SUCCESS) {
       err = std::string("could not open plugin ") + name + " (code " + std::to_string(code) +
             "). Is the runtime tree complete? Expected " + bin;
@@ -464,7 +477,7 @@ bool ObsEngine::startBuffer(std::string& err) {
     std::string why;
     if (tryEncoder(id, why)) {
       encoderId_ = id;
-      fellBack_ = std::strcmp(id, chain.front()) != 0;
+      fellBack_ = cfg_.codec != codecOf(id);
       bufferStart_ = clock::now();
       stoppedUnexpectedly_ = false;
       wlog::info("WolfClip: replay buffer running with %s%s", id,
@@ -475,20 +488,20 @@ bool ObsEngine::startBuffer(std::string& err) {
     wlog::warn("WolfClip: %s failed: %s", id, why.c_str());
     reasons += std::string(reasons.empty() ? "" : "; ") + id + ": " + why;
   }
-  err = "no AMF texture encoder could start (" + reasons + ")";
+  err = "no AMD or NVIDIA GPU encoder could start (" + reasons + ")";
   releaseOutputAndEncoders();
   return false;
 }
 
 bool ObsEngine::tryEncoder(const char* id, std::string& err) {
-  // texture-amf only registers the codecs obs-amf-test.exe reported as
-  // supported, so an unregistered id means this GPU/driver cannot do it.
+  // texture-amf and obs-nvenc only register the codecs their test exe reported
+  // as supported, so an unregistered id means this GPU/driver cannot do it.
   if (("," + cfg_.skip_encoders + ",").find(std::string(",") + id + ",") != std::string::npos) {
     err = "skipped by skip_encoders in config.json";
     return false;
   }
   if (!obs_get_encoder_codec(id)) {
-    err = "not registered (no AMF support for this codec on this GPU/driver)";
+    err = "not registered (this GPU/driver cannot encode this codec)";
     return false;
   }
 
@@ -500,10 +513,22 @@ bool ObsEngine::tryEncoder(const char* id, std::string& err) {
   obs_data_set_int(v, "bitrate", cfg_.bitrate_kbps);
   obs_data_set_int(v, "keyint_sec", cfg_.keyint_sec);
   std::string preset = cfg_.amf_preset;
-  if (!av1 && preset == "highQuality") preset = "quality";  // highQuality is AV1-only
+  if (!av1 && preset == "highQuality" && std::strstr(id, "_amf"))
+    preset = "quality";  // AMF has highQuality for AV1 only
   obs_data_set_string(v, "preset", preset.c_str());
   obs_data_set_int(v, "bf", cfg_.bframes);
   if (h264) obs_data_set_string(v, "profile", "high");
+  if (std::strncmp(id, "obs_nvenc_", 10) == 0) {
+    // NVENC names its presets p1..p7. The second pass and lookahead cost GPU
+    // time and VRAM the game wants, so only the quality presets use two passes.
+    const bool twoPass = preset == "quality" || preset == "highQuality";
+    const char* p = preset == "speed" ? "p2" : preset == "balanced" ? "p4"
+                    : preset == "highQuality" ? "p6" : "p5";
+    obs_data_set_string(v, "preset", p);
+    obs_data_set_string(v, "multipass", twoPass ? "qres" : "disabled");
+    obs_data_set_bool(v, "lookahead", false);
+    obs_data_set_int(v, "max_bitrate", cfg_.bitrate_kbps);  // VBR cap; the default is 10 Mbps
+  }
 #ifdef WOLFCLIP_TEST_CPU_ENCODER
   if (std::strcmp(id, "obs_x264") == 0) {
     obs_data_set_string(v, "preset", "ultrafast");
@@ -564,7 +589,7 @@ bool ObsEngine::tryEncoder(const char* id, std::string& err) {
     obs_output_set_video_encoder(replay_, nullptr);
     obs_encoder_release(venc_);
     venc_ = nullptr;
-    err = "GPU texture path failed and AMF fell back to a CPU copy (rejected)";
+    err = "GPU texture path failed and the encoder fell back to a CPU copy (rejected)";
     return false;
   }
   return true;

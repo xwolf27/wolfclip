@@ -10,9 +10,9 @@ void init(const std::string& dir, int keepFiles = 10);
 void shutdown();
 std::string currentFile();
 
-// Called for every libobs line at LOG_WARNING or worse. The engine uses this to
-// spot failures libobs only reports through the log (AMF silently rerouting to
-// its CPU-copy fallback, replay muxing errors).
+// Called for every libobs line at LOG_INFO or worse. The engine uses this to
+// spot failures libobs only reports through the log (AMF or NVENC silently
+// rerouting to a CPU-copy fallback, replay muxing errors).
 void setWatcher(std::function<void(int level, const std::string& msg)> fn);
 
 void info(const char* fmt, ...);

@@ -45,7 +45,7 @@ void write(int lvl, const char* msg) {
     OutputDebugStringA(msg);
     OutputDebugStringA("\n");
 #endif
-    if (lvl <= LOG_WARNING) watcher = g_watcher;
+    if (lvl <= LOG_INFO) watcher = g_watcher;
   }
   if (watcher) watcher(lvl, msg);
 }

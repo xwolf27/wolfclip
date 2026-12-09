@@ -4,7 +4,7 @@ Building, internals, the full `config.json` reference and test status. To downlo
 see the [README](../README.md).
 
 Lightweight replay-buffer clipper for FiveM on Windows 11, built on libobs (the core of OBS Studio 33.0.3).
-It captures the game on the GPU, encodes with AMD AMF (AV1, falling back to HEVC and then H.264),
+It captures the game on the GPU, encodes with AMD AMF or NVIDIA NVENC (AV1, falling back to HEVC and then H.264),
 keeps the last N seconds of encoded packets in RAM and writes an MP4 on a hotkey, an HTTP call or a
 FiveM event. Saving remuxes the buffered packets. Nothing is re-encoded.
 
@@ -56,14 +56,15 @@ libobs finds `data/libobs` relative to the exe, so the exe must sit in `bin/64bi
 ```
 build/dist/Release/
   bin/64bit/   wolfclip.exe, obs.dll, libobs-d3d11.dll, libobs-winrt.dll, av*/sw* ffmpeg DLLs,
-               obs-ffmpeg-mux.exe (does the remux on save), obs-amf-test.exe (AMF capability probe)
+               obs-ffmpeg-mux.exe (does the remux on save), obs-amf-test.exe, obs-nvenc-test.exe (capability probes)
   core/win-capture/   win-capture.dll + data/ (OBS's signed graphics-hook64.dll, inject-helper64.exe)
   core/win-wasapi/    win-wasapi.dll
   core/obs-ffmpeg/    obs-ffmpeg.dll (AMF encoders, AAC, replay_buffer)
+  core/obs-nvenc/     obs-nvenc.dll (NVIDIA encoders; does not load on other GPUs)
   data/libobs/        shaders
 ```
 
-Only those three plugins are loaded, by explicit path. `obs-outputs` is not needed: `replay_buffer` lives in `obs-ffmpeg`.
+Only those four plugins are loaded, by explicit path. `obs-outputs` is not needed: `replay_buffer` lives in `obs-ffmpeg`.
 
 ## Pipeline
 
@@ -73,14 +74,14 @@ Only those three plugins are loaded, by explicit path. `obs-outputs` is not need
 | Compose | one scene; game scaled to fit the canvas      | GPU             |
 | Convert | RGB to NV12, `gpu_conversion = true`          | GPU shader      |
 | Scale   | optional output scale (bicubic)               | GPU shader      |
-| Encode  | `av1_texture_amf` / `h265_texture_amf` / `h264_texture_amf` | AMF encode block |
+| Encode  | AMD `av1/h265/h264_texture_amf` or NVIDIA `obs_nvenc_av1/hevc/h264_tex` | GPU encode block |
 | Buffer  | `replay_buffer` output, packets in RAM        | CPU, negligible |
 | Audio   | WASAPI desktop or game-only + mic, AAC, up to 3 tracks | CPU, negligible |
 | Save    | `obs-ffmpeg-mux.exe` remuxes packets to MP4/MKV/MOV | CPU, about 1 s  |
 | Verify  | box/segment structure check, then move into the clip folder | CPU, milliseconds |
 
-Frames never leave the GPU. AMF has a hidden fallback: if the texture path fails, it quietly
-switches to a CPU-copy encoder and only says so in the log. WolfClip watches the log for that,
+Frames never leave the GPU. AMF and NVENC have a hidden fallback: if the texture path fails, they quietly
+switch to a CPU-copy encoder and only say so in the log. WolfClip watches the log for that,
 treats it as a failure and moves on to the next codec, so the CPU copy is never used.
 
 ### Clips are never half-written
@@ -174,7 +175,7 @@ no restart needed:
 | `rate_control` | `CQP` | `CQP`, `VBR`, `CBR` |
 | `cqp` | `22` | lower is better quality and bigger files |
 | `bitrate_kbps` | `40000` | VBR/CBR only |
-| `amf_preset` | `quality` | `quality`, `balanced`, `speed`, `highQuality` (AV1 only) |
+| `amf_preset` | `quality` | `quality`, `balanced`, `speed`, `highQuality` (AV1 only on AMD). Also used on NVIDIA: p5, p4, p2, p6 |
 | `keyint_sec` | `1` | |
 | `bframes` | `0` | |
 | `skip_encoders` | empty | comma list of encoder ids to treat as unavailable; for testing the fallback |
@@ -386,6 +387,10 @@ The VM has no AMD GPU, so the save path was tested with a test-only build
 (`-DWOLFCLIP_TEST_CPU_ENCODER=ON`, which allows x264 as a last resort). The normal build never encodes on the CPU.
 
 ## Still unverified
+
+NVIDIA (NVENC) has not run on any hardware. It needs a PC with an NVIDIA card: run
+`fetch-obs.ps1`, build, and check the log for `replay buffer running with obs_nvenc_`. On laptops
+with two GPUs, `adapter` must point at the one the game runs on.
 
 These need the real PC with the RX 9070 XT and the game:
 

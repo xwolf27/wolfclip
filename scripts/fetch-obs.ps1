@@ -48,6 +48,11 @@ if ($Force -or ($have -and $have -ne $Version)) {
   Get-ChildItem $libDir -ErrorAction SilentlyContinue | Remove-Item -Force
 }
 
+# A runtime fetched before NVIDIA support has no obs-nvenc: fetch it again.
+if ((Test-Path $runtime) -and -not (Test-Path (Join-Path $runtime "core\obs-nvenc"))) {
+  Remove-Item -Recurse -Force $runtime
+}
+
 # ---------------------------------------------------------------- 2. Runtime binaries
 if (-not (Test-Path (Join-Path $runtime "bin\64bit\obs.dll"))) {
   $zip = Join-Path $env:TEMP $assetName
@@ -73,14 +78,14 @@ if (-not (Test-Path (Join-Path $runtime "bin\64bit\obs.dll"))) {
   }
 
   # Keep only what WolfClip loads. The dependency closure was computed from the
-  # PE import tables of obs.dll, the three plugins, obs-ffmpeg-mux.exe and
+  # PE import tables of obs.dll, the AMD-era plugins, obs-ffmpeg-mux.exe and
   # obs-amf-test.exe; patterns cover version suffixes (avcodec-62 etc).
   $binKeep = @(
     "obs.dll", "libobs-d3d11.dll", "libobs-winrt.dll", "w32-pthreads.dll", "zlib.dll",
     "av*.dll", "sw*.dll", "libx264-*.dll", "librist.dll", "srt.dll", "libcurl.dll",
-    "obs-ffmpeg-mux.exe", "obs-amf-test.exe"
+    "obs-ffmpeg-mux.exe", "obs-amf-test.exe", "obs-nvenc-test.exe"
   )
-  $plugins = @("win-capture", "win-wasapi", "obs-ffmpeg")
+  $plugins = @("win-capture", "win-wasapi", "obs-ffmpeg", "obs-nvenc")
 
   $binOut = Join-Path $runtime "bin\64bit"
   New-Item -ItemType Directory -Force $binOut | Out-Null

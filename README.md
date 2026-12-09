@@ -8,8 +8,9 @@ happened. Built on OBS's recording engine.
 ## What you need
 
 - Windows 10 or 11, 64-bit
-- **An AMD graphics card.** WolfClip records with AMD's hardware encoder only, so it does not record on
-  NVIDIA or Intel GPUs. Tested on a Radeon RX 9070 XT.
+- **An AMD or NVIDIA graphics card.** WolfClip records with the card's hardware encoder. Intel graphics
+  are not supported. Tested on a Radeon RX 9070 XT. NVIDIA support is new and not yet tested on a card,
+  and the v0.1.0 download is AMD only.
 
 ## Get started
 

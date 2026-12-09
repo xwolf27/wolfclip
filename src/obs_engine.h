@@ -1,6 +1,6 @@
 #pragma once
 // libobs wrapper: one scene with a game_capture source, WASAPI desktop + mic,
-// an AMD AMF texture encoder (frames never leave the GPU) and a replay_buffer
+// an AMD AMF or NVIDIA NVENC texture encoder (frames never leave the GPU) and a replay_buffer
 // output that remuxes the buffered packets to MP4 on save.
 #include "config.h"
 
