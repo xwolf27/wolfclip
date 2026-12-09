@@ -35,8 +35,11 @@ const std::vector<Opt> kSource = {{L"Auto (FiveM if running)", "auto"}, {L"Game 
 // Every save writes the whole buffer, so the clip length is the buffer length.
 // RAM use is about one clip: roughly 50 / 100 / 190 / 380 MB at 1440p60 AV1.
 const std::vector<Opt> kLength = {{L"15s", "15"}, {L"30s", "30"}, {L"60s", "60"}, {L"2m", "120"}};
-// CQP levels. Lower is sharper and bigger.
-const std::vector<Opt> kQuality = {{L"Standard", "28"}, {L"High", "22"}, {L"Ultra", "15"}};
+// Standard and High are CQP levels (lower is sharper and bigger). Ultra is VBR
+// at kUltraKbps: CQP low enough to keep fine detail reached 200 Mbps in bright,
+// busy scenes, too heavy to play back smoothly. VBR caps the peak at 1.5x.
+const std::vector<Opt> kQuality = {{L"Standard", "28"}, {L"High", "22"}, {L"Ultra", "ultra"}};
+constexpr int kUltraKbps = 40000;
 const std::vector<Opt> kRes = {{L"Match the game", "auto"}, {L"3840 × 2160 (4K)", "2160p"},
                                {L"2560 × 1440", "1440p"}, {L"1920 × 1080", "1080p"}};
 const std::vector<Opt> kFps = {{L"30 fps", "30"}, {L"60 fps", "60"}, {L"120 fps", "120"}};
@@ -625,7 +628,8 @@ void populate(HWND w, const Config& c) {
   // config.json may hold any length or CQP; show the nearest choice.
   segFill(GetDlgItem(w, C_LENGTH), kLength,
           c.buffer_seconds <= 22 ? "15" : c.buffer_seconds <= 45 ? "30" : c.buffer_seconds <= 90 ? "60" : "120");
-  fillCombo(w, C_QUALITY, kQuality, c.cqp <= 18 ? "15" : c.cqp <= 25 ? "22" : "28");
+  fillCombo(w, C_QUALITY, kQuality,
+            c.rate_control != "CQP" || c.cqp <= 18 ? "ultra" : c.cqp <= 25 ? "22" : "28");
   g_lengthShown = segIndex(w, C_LENGTH);
   g_qualityShown = comboIndex(w, C_QUALITY);
   fillCombo(w, C_RES, kRes, c.resolution);
@@ -652,8 +656,14 @@ Config collect(HWND w) {
   c.capture_source = comboValue(w, C_SOURCE, kSource);
   if (segIndex(w, C_LENGTH) != g_lengthShown) c.buffer_seconds = std::stoi(segValue(w, C_LENGTH, kLength));
   if (comboIndex(w, C_QUALITY) != g_qualityShown) {
-    c.cqp = std::stoi(comboValue(w, C_QUALITY, kQuality));
-    c.rate_control = "CQP";  // the quality choice is a CQP level
+    std::string q = comboValue(w, C_QUALITY, kQuality);
+    if (q == "ultra") {
+      c.rate_control = "VBR";
+      c.bitrate_kbps = kUltraKbps;
+    } else {
+      c.cqp = std::stoi(q);
+      c.rate_control = "CQP";
+    }
   }
   c.resolution = comboValue(w, C_RES, kRes);
   c.fps = std::stoi(segValue(w, C_FPS, kFps));

@@ -9,8 +9,8 @@ happened. Built on OBS's recording engine.
 
 - Windows 10 or 11, 64-bit
 - **An AMD or NVIDIA graphics card.** WolfClip records with the card's hardware encoder. Intel graphics
-  are not supported. Tested on a Radeon RX 9070 XT. NVIDIA support is new in v0.2.0 and not yet
-  tested on a card.
+  are not supported. Tested on a Radeon RX 9070 XT at 1440p and 60 fps. NVIDIA cards should work but
+  haven't been tested yet.
 
 ## Get started
 
@@ -67,6 +67,21 @@ Click the tray icon and choose **Settings**:
 - Quality, resolution (4K, 1440p, 1080p or match the game) and 30, 60 or 120 fps
 - Sound, microphone, save folder and video format (MP4, MKV or MOV)
 - Hotkeys, popup and save sound, start with Windows
+
+### Quality
+
+Higher quality keeps more detail but makes bigger clips. Sizes are for 30 seconds at 1440p and
+60 fps on the test card:
+
+| Quality | Looks | 30 s clip |
+|---------|-------|-----------|
+| Standard | Softer, fine for sharing | smallest |
+| High (default) | Good, some smearing in dark or busy scenes | about 30 MB in calm scenes, more in busy ones |
+| Ultra | Sharp, keeps gravel, leaves and dark detail | about 155 MB, whatever's on screen |
+
+Standard and High keep a fixed quality, so busy scenes make bigger files. Ultra records at a steady
+40 Mbps, so clips stay a predictable size and play back smoothly. If you picked Ultra in an older
+version, pick it again to get the new setting.
 
 More options are in `config.json`, listed in the [development notes](docs/DEVELOPMENT.md#settings).
 
