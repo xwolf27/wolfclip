@@ -175,7 +175,7 @@ no restart needed:
 | `fps` | `60` | 60 or 120 |
 | `codec` | `av1` | `av1`, `hevc`, `h264`. Falls back AV1 > HEVC > H.264 and says so in a notification |
 | `rate_control` | `CQP` | `CQP`, `VBR`, `CBR` |
-| `cqp` | `22` | lower is better quality and bigger files |
+| `cqp` | `22` | lower is better quality and bigger files. Settings' Quality sets Standard 28, High 22, Ultra 15 |
 | `bitrate_kbps` | `40000` | VBR/CBR only |
 | `amf_preset` | `quality` | `quality`, `balanced`, `speed`, `highQuality` (AV1 only on AMD). Also used on NVIDIA: p5, p4, p2, p6 |
 | `keyint_sec` | `1` | |

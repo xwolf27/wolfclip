@@ -36,7 +36,7 @@ const std::vector<Opt> kSource = {{L"Auto (FiveM if running)", "auto"}, {L"Game 
 // RAM use is about one clip: roughly 50 / 100 / 190 / 380 MB at 1440p60 AV1.
 const std::vector<Opt> kLength = {{L"15s", "15"}, {L"30s", "30"}, {L"60s", "60"}, {L"2m", "120"}};
 // CQP levels. Lower is sharper and bigger.
-const std::vector<Opt> kQuality = {{L"Standard", "28"}, {L"High", "22"}, {L"Ultra", "18"}};
+const std::vector<Opt> kQuality = {{L"Standard", "28"}, {L"High", "22"}, {L"Ultra", "15"}};
 const std::vector<Opt> kRes = {{L"Match the game", "auto"}, {L"3840 × 2160 (4K)", "2160p"},
                                {L"2560 × 1440", "1440p"}, {L"1920 × 1080", "1080p"}};
 const std::vector<Opt> kFps = {{L"30 fps", "30"}, {L"60 fps", "60"}, {L"120 fps", "120"}};
@@ -625,7 +625,7 @@ void populate(HWND w, const Config& c) {
   // config.json may hold any length or CQP; show the nearest choice.
   segFill(GetDlgItem(w, C_LENGTH), kLength,
           c.buffer_seconds <= 22 ? "15" : c.buffer_seconds <= 45 ? "30" : c.buffer_seconds <= 90 ? "60" : "120");
-  fillCombo(w, C_QUALITY, kQuality, c.cqp <= 20 ? "18" : c.cqp <= 25 ? "22" : "28");
+  fillCombo(w, C_QUALITY, kQuality, c.cqp <= 18 ? "15" : c.cqp <= 25 ? "22" : "28");
   g_lengthShown = segIndex(w, C_LENGTH);
   g_qualityShown = comboIndex(w, C_QUALITY);
   fillCombo(w, C_RES, kRes, c.resolution);
