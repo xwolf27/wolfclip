@@ -406,3 +406,10 @@ These need the real PC with the RX 9070 XT and the game:
 8. The FiveM key binding "WolfClip: save clip" (only on a server running the resource).
 9. The keyboard fallback hook while another app holds the hotkey, and whether FiveM's anti-cheat is fine with it (it is the same kind of hook Discord push-to-talk uses).
 7. Settings dialog layout at display scaling above 100%.
+
+## Releasing
+
+1. Set the new version in `CMakeLists.txt` and `res/wolfclip.manifest`, then commit and push.
+2. Tag it and push the tag, for example `git tag v0.3.4 && git push origin v0.3.4`.
+3. GitHub builds `WolfClip.zip` and attaches it to a draft release (a few minutes).
+4. Download the zip, test it, write "What's new" and click **Publish release**.

@@ -32,11 +32,15 @@ jobs:
           cmake -B build -G "Visual Studio 17 2022" -A x64
           cmake --build build --config Release
 
-      - name: Check the Visual C++ runtime is included
+      - name: Check nothing is missing
         shell: pwsh
         run: |
           foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
             if (-not (Test-Path "build/dist/Release/bin/64bit/$f")) { throw "$f is missing" }
+          }
+          # v0.3.2 shipped without the NVIDIA files.
+          foreach ($f in "core/obs-nvenc/obs-nvenc.dll", "bin/64bit/obs-nvenc-test.exe", "How to start WolfClip.txt") {
+            if (-not (Test-Path "build/dist/Release/$f")) { throw "$f is missing" }
           }
 
       - uses: actions/upload-artifact@v4
@@ -44,3 +48,28 @@ jobs:
           name: WolfClip
           path: build/dist/Release/
           if-no-files-found: error
+
+  # A version tag also gets a draft release. Nothing is public until someone clicks Publish.
+  draft-release:
+    needs: windows
+    if: github.ref_type == 'tag' || github.ref_name == 'release-automation'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: WolfClip
+          path: WolfClip
+
+      - run: zip -qr WolfClip.zip WolfClip
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'test-draft' }}
+        run: >
+          gh release create "$TAG" WolfClip.zip --draft --target "$GITHUB_SHA"
+          --title "WolfClip $TAG" --notes-file .github/release-notes.md

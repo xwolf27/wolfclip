@@ -112,7 +112,9 @@ endif()
 
 # The licences travel with the program.
 add_custom_command(TARGET wolfclip_launcher POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY.md ${WOLFCLIP_DIST})
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY.md
+    "${CMAKE_SOURCE_DIR}/res/How to start WolfClip.txt" ${WOLFCLIP_DIST}
+  VERBATIM)
 
 if(EXISTS ${OBS_RUNTIME}/bin/64bit/obs.dll)
   add_custom_command(TARGET wolfclip POST_BUILD

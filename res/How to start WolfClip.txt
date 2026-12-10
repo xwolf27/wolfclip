@@ -1,0 +1,19 @@
+WolfClip - clips the last moments of FiveM (or your desktop) with one key.
+
+START
+  1. Unzip the whole folder somewhere it can stay (for example Documents\WolfClip).
+     Keep the bin, core and data folders next to WolfClip.exe: it needs them.
+  2. Double-click WolfClip.exe
+  3. A wolf icon appears in the tray (bottom-right, by the clock).
+     A green dot on it = recording. If it hides under the ^ arrow, drag it onto the taskbar.
+
+USE
+  F12  save a clip (the last 60 seconds by default)
+  F11  take a screenshot
+  Clips go to Videos\WolfClip. Right-click the tray icon for Settings and more.
+
+IF WINDOWS WARNS YOU
+  Windows may warn that the app is from an unknown publisher: choose
+  "More info" > "Run anyway".
+
+Settings and logs are kept in %APPDATA%\WolfClip.
