@@ -24,9 +24,6 @@ Clips go to `Videos\WolfClip`.
 
 **Windows warns about an unknown publisher?** The app isn't signed. Choose **More info > Run anyway**.
 
-**Nothing happens when you open it?** Install the
-[Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-
 ## Hotkeys
 
 | Key | Does |

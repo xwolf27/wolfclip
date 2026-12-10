@@ -99,6 +99,17 @@ endif()
 target_include_directories(wolfclip PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_include_directories(wolfclip_launcher PRIVATE ${CMAKE_BINARY_DIR}/generated)
 
+# The Visual C++ runtime sits next to the programs, so a fresh PC needs no extra install.
+if(MSVC)
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+  include(InstallRequiredSystemLibraries)
+  if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+    message(FATAL_ERROR "Visual C++ runtime DLLs not found")
+  endif()
+  add_custom_command(TARGET wolfclip POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} ${WOLFCLIP_DIST}/bin/64bit)
+endif()
+
 # The licences travel with the program.
 add_custom_command(TARGET wolfclip_launcher POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY.md ${WOLFCLIP_DIST})

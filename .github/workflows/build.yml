@@ -32,6 +32,13 @@ jobs:
           cmake -B build -G "Visual Studio 17 2022" -A x64
           cmake --build build --config Release
 
+      - name: Check the Visual C++ runtime is included
+        shell: pwsh
+        run: |
+          foreach ($f in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") {
+            if (-not (Test-Path "build/dist/Release/bin/64bit/$f")) { throw "$f is missing" }
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: WolfClip
