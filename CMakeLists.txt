@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(wolfclip VERSION 0.2.0 LANGUAGES C CXX RC)
+project(wolfclip VERSION 0.3.2 LANGUAGES C CXX RC)
+configure_file(res/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -92,6 +93,15 @@ set_target_properties(wolfclip_launcher PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${WOLFCLIP_DIST}
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_dependencies(wolfclip_launcher wolfclip)
+if(MINGW)
+  target_link_options(wolfclip_launcher PRIVATE -municode -static)
+endif()
+target_include_directories(wolfclip PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_include_directories(wolfclip_launcher PRIVATE ${CMAKE_BINARY_DIR}/generated)
+
+# The licences travel with the program.
+add_custom_command(TARGET wolfclip_launcher POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY.md ${WOLFCLIP_DIST})
 
 if(EXISTS ${OBS_RUNTIME}/bin/64bit/obs.dll)
   add_custom_command(TARGET wolfclip POST_BUILD

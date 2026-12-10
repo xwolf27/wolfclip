@@ -1,0 +1,39 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(wolfclip VERSION ([\d.]+)').Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME but CMakeLists.txt says $v" }
+
+      - name: Fetch OBS
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch-obs.ps1 -Version 33.0.3
+
+      - name: Build
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WolfClip
+          path: build/dist/Release/
+          if-no-files-found: error

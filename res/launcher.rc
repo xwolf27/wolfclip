@@ -2,3 +2,5 @@
 #include "resource.h"
 
 IDI_APP ICON "icons/app.ico"
+
+#include "version_info.rci"

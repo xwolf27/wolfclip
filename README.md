@@ -109,6 +109,28 @@ Stream Deck and macro tools can save a clip too, with `POST http://127.0.0.1:478
 Click the tray icon, choose **Settings > Advanced > Open log folder**, and send the newest log along with what
 happened.
 
+## Uninstall
+
+Turn off **Start with Windows** in Settings, exit WolfClip from the tray, then delete its folder. Your
+settings and logs are in `%APPDATA%\WolfClip`; delete that too if you don't want to keep them.
+
+## Code signing policy
+
+Releases are **not signed yet**. We are preparing to apply to the SignPath Foundation. Once accepted:
+free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committer and reviewer: [xwolf27](https://github.com/xwolf27)
+- Approver: [xwolf27](https://github.com/xwolf27)
+
+**Privacy:** This program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it. Its clip trigger listens
+only on this PC (`127.0.0.1`).
+
+## Licence
+
+[GPL-2.0-or-later](LICENSE). See [third-party components](THIRD_PARTY.md).
+
 ## Build it yourself
 
 See the [development notes](docs/DEVELOPMENT.md).

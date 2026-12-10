@@ -26,6 +26,8 @@ New-Item -ItemType Directory -Force $obsDir, $libDir | Out-Null
 
 # ---------------------------------------------------------------- 1. Resolve version
 $headers = @{ "User-Agent" = "wolfclip-fetch"; "Accept" = "application/vnd.github+json" }
+# CI runners share an IP address, so anonymous API calls get rate limited there.
+if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
 if ($Version -eq "latest") {
   $rel = Invoke-RestMethod "https://api.github.com/repos/obsproject/obs-studio/releases/latest" -Headers $headers
 } else {
