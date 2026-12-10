@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(wolfclip VERSION 0.3.2 LANGUAGES C CXX RC)
+project(wolfclip VERSION 0.3.3 LANGUAGES C CXX RC)
 configure_file(res/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
