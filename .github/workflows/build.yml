@@ -52,7 +52,7 @@ jobs:
   # A version tag also gets a draft release. Nothing is public until someone clicks Publish.
   draft-release:
     needs: windows
-    if: github.ref_type == 'tag' || github.ref_name == 'release-automation'
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -69,7 +69,7 @@ jobs:
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'test-draft' }}
+          TAG: ${{ github.ref_name }}
         run: >
           gh release create "$TAG" WolfClip.zip --draft --target "$GITHUB_SHA"
           --title "WolfClip $TAG" --notes-file .github/release-notes.md
